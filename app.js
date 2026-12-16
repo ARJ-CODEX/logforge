@@ -1,0 +1,483 @@
+'use strict';
+/* LogForge renderer (A.R.J). Log content is untrusted: it is only ever
+   inserted as text nodes, never as HTML. */
+const $ = id => document.getElementById(id);
+const PRIORITIES = ['emerg', 'alert', 'crit', 'err', 'warning', 'notice', 'info', 'debug'];
+const RENDER_PAGE = 300, FOLLOW_CAP = 5000;
+const state = {
+  view: 'journal', kernel: false, settings: null,
+  entries: [], rendered: 0, search: '',
+  followEntries: [], followRunning: false, followPaused: false, followDropped: 0,
+  fileEntries: [], fileRendered: 0, detail: null, history: [],
+};
+
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+}
+function fmtTime(at) {
+  if (!at) return '—';
+  const d = new Date(at), p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function fmtBytes(n) {
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KiB';
+  return (n / 1048576).toFixed(1) + ' MiB';
+}
+
+// Append message text with <mark> around literal search matches (text nodes only).
+function appendHighlighted(parent, text, search) {
+  if (!search) { parent.appendChild(document.createTextNode(text)); return; }
+  const hay = text.toLowerCase(), needle = search.toLowerCase();
+  let i = 0;
+  for (;;) {
+    const j = hay.indexOf(needle, i);
+    if (j < 0) { parent.appendChild(document.createTextNode(text.slice(i))); return; }
+    if (j > i) parent.appendChild(document.createTextNode(text.slice(i, j)));
+    parent.appendChild(el('mark', '', text.slice(j, j + needle.length)));
+    i = j + needle.length;
+  }
+}
+
+function entryNode(e, search) {
+  const row = el('div', 'entry p' + e.priority);
+  row.appendChild(el('span', 'when', fmtTime(e.at)));
+  row.appendChild(el('span', 'badge', PRIORITIES[e.priority] || 'info'));
+  row.appendChild(el('span', 'unit', e.unit ? (e.pid ? `${e.unit}[${e.pid}]` : e.unit) : '—'));
+  const msg = el('span', 'msg');
+  appendHighlighted(msg, e.message, search);
+  row.appendChild(msg);
+  const copy = el('button', 'copy-btn', 'Copy');
+  copy.setAttribute('aria-label', 'Copy this log line');
+  copy.addEventListener('click', async ev => {
+    ev.stopPropagation();
+    await navigator.clipboard.writeText(lineText(e));
+    copy.textContent = 'Copied';
+    setTimeout(() => { copy.textContent = 'Copy'; }, 1200);
+  });
+  row.appendChild(copy);
+  row.addEventListener('click', () => openDetail(e));
+  return row;
+}
+function lineText(e) {
+  return `${e.at ? new Date(e.at).toISOString() : '-'} ${PRIORITIES[e.priority]} ${e.unit || '-'}${e.pid ? '[' + e.pid + ']' : ''}: ${e.message}`;
+}
+
+function renderEntries(reset) {
+  const box = $('entries');
+  if (reset) { box.textContent = ''; state.rendered = 0; }
+  if (!state.entries.length) {
+    box.appendChild(el('p', 'empty', 'No entries matched. Try a wider time range, a higher priority limit, or check the permission note above.'));
+  }
+  const frag = document.createDocumentFragment();
+  const end = Math.min(state.entries.length, state.rendered + RENDER_PAGE);
+  for (let i = state.rendered; i < end; i++) frag.appendChild(entryNode(state.entries[i], state.search));
+  box.appendChild(frag);
+  state.rendered = end;
+  $('entryCount').textContent = state.entries.length
+    ? `Showing ${state.rendered} of ${state.entries.length} entries (rendering is capped for smoothness)`
+    : '';
+  $('showMore').hidden = state.rendered >= state.entries.length;
+}
+
+function currentQuery(bootOverride) {
+  const range = $('qRange').value;
+  const q = {
+    scope: $('qScope').value,
+    priorityMax: $('qPriority').value === '' ? null : Number($('qPriority').value),
+    unit: $('qUnit').value.trim(),
+    range, lines: Number($('qLines').value),
+    search: $('qSearch').value.trim(), kernel: state.kernel,
+  };
+  if (bootOverride) { q.boot = bootOverride; q.range = 'boot'; }
+  if (range === 'custom') {
+    q.since = $('qSince').value ? new Date($('qSince').value).getTime() : NaN;
+    q.until = $('qUntil').value ? new Date($('qUntil').value).getTime() : NaN;
+  }
+  return q;
+}
+
+async function runQuery(bootOverride) {
+  const q = currentQuery(bootOverride);
+  $('queryBtn').disabled = true; $('cancelBtn').disabled = false;
+  $('queryStatus').textContent = 'Querying journal…';
+  $('queryHint').hidden = true;
+  const t0 = performance.now();
+  try {
+    const r = await window.logForge.query(q);
+    if (!r.ok) { $('queryStatus').textContent = r.error; return; }
+    state.entries = r.entries; state.search = q.search;
+    renderEntries(true);
+    const ms = Math.round(performance.now() - t0);
+    $('queryStatus').textContent =
+      `${r.entries.length} entries in ${ms} ms` +
+      (r.truncated ? ' · output truncated at safety cap' : '') +
+      (r.bad ? ` · ${r.bad} unreadable lines skipped` : '');
+    if (r.hint) { $('queryHint').textContent = r.hint; $('queryHint').hidden = false; }
+    else if (r.stderr) { $('queryHint').textContent = r.stderr; $('queryHint').hidden = false; }
+  } catch (e) {
+    $('queryStatus').textContent = 'Query failed: ' + String(e && e.message || e);
+  } finally {
+    $('queryBtn').disabled = false; $('cancelBtn').disabled = true;
+  }
+}
+
+/* ---------- navigation ---------- */
+const VIEWS = ['journal', 'follow', 'kernel', 'failed', 'boots', 'files', 'stats', 'guide', 'settings', 'pro'];
+function showView(view, push = true) {
+  if (state.view === 'follow' && view !== 'follow' && state.followRunning) stopFollow();
+  if (push && state.view !== view) state.history.push(state.view);
+  state.view = view;
+  state.kernel = view === 'kernel';
+  const section = view === 'kernel' ? 'journal' : view;
+  for (const v of ['journal', 'follow', 'failed', 'boots', 'files', 'stats', 'guide', 'settings', 'pro']) {
+    $('view-' + v).hidden = v !== section;
+  }
+  document.querySelectorAll('.nav-item').forEach(b =>
+    b.classList.toggle('active', b.dataset.view === view));
+  $('journalTitle').textContent = state.kernel ? 'Kernel messages' : 'Journal';
+  $('backBtn').hidden = state.history.length === 0;
+  closeDrawer();
+  if (view === 'kernel') runQuery();
+  if (view === 'failed') loadFailed();
+  if (view === 'boots') loadBoots();
+  if (view === 'files') loadFiles();
+  if (view === 'stats') loadStats();
+}
+function openDrawer() {
+  $('drawer').hidden = false; $('scrim').hidden = false;
+  $('hamburger').setAttribute('aria-expanded', 'true');
+}
+function closeDrawer() {
+  $('drawer').hidden = true; $('scrim').hidden = true;
+  $('hamburger').setAttribute('aria-expanded', 'false');
+}
+
+/* ---------- follow ---------- */
+function followStatus(text) { $('followStatus').textContent = text; }
+async function startFollow() {
+  const q = { scope: $('fScope').value,
+    priorityMax: $('fPriority').value === '' ? null : Number($('fPriority').value),
+    unit: $('fUnit').value.trim(), search: $('fSearch').value.trim(), lines: 1000 };
+  const r = await window.logForge.followStart(q);
+  if (!r.ok) { followStatus(r.error); return; }
+  state.followRunning = true; state.followPaused = false;
+  $('followStart').disabled = true; $('followPause').disabled = false; $('followStop').disabled = false;
+  $('followPause').textContent = 'Pause'; $('followPause').setAttribute('aria-pressed', 'false');
+  followStatus('Following new journal entries…');
+}
+async function stopFollow() {
+  await window.logForge.followStop();
+  state.followRunning = false; state.followPaused = false;
+  $('followStart').disabled = false; $('followPause').disabled = true; $('followStop').disabled = true;
+  followStatus('Stopped. No follow process is running.');
+}
+function onFollowBatch(data) {
+  const box = $('followEntries');
+  if (!state.followEntries.length) box.textContent = '';
+  for (const e of data.entries) state.followEntries.push(e);
+  let droppedLocal = 0;
+  if (state.followEntries.length > FOLLOW_CAP) {
+    droppedLocal = state.followEntries.length - FOLLOW_CAP;
+    state.followEntries.splice(0, droppedLocal);
+  }
+  state.followDropped = (data.dropped || 0) + droppedLocal;
+  // Rebuild only the visible tail (capped) to keep rendering bounded.
+  const visible = state.followEntries.slice(-RENDER_PAGE);
+  const frag = document.createDocumentFragment();
+  for (const e of visible) frag.appendChild(entryNode(e, $('fSearch').value.trim()));
+  box.textContent = ''; box.appendChild(frag);
+  $('followCount').textContent =
+    `${state.followEntries.length} buffered (cap ${FOLLOW_CAP}), showing last ${visible.length}` +
+    (state.followDropped ? `, ${state.followDropped} oldest dropped` : '');
+  if ($('followScroll').checked) box.scrollTop = box.scrollHeight;
+}
+
+/* ---------- failed / boots / files ---------- */
+function simpleTable(headers, rows, onRow) {
+  if (!rows.length) return el('p', 'muted', 'None.');
+  const table = el('table');
+  const thead = el('thead'); const hr = el('tr');
+  headers.forEach(h => hr.appendChild(el('th', '', h)));
+  thead.appendChild(hr); table.appendChild(thead);
+  const tbody = el('tbody');
+  rows.forEach(cells => {
+    const tr = el('tr', onRow ? 'clickable' : '');
+    cells.forEach(c => tr.appendChild(el('td', '', c)));
+    if (onRow) tr.addEventListener('click', () => onRow(cells));
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+  return table;
+}
+async function loadFailed() {
+  $('failedSystem').textContent = 'Loading…'; $('failedUser').textContent = '';
+  const r = await window.logForge.failed();
+  const open = cells => { $('qUnit').value = cells[0]; $('qRange').value = 'boot'; showView('journal'); runQuery(); };
+  $('failedSystem').replaceChildren(simpleTable(['Unit', 'Load', 'Active', 'Sub', 'Description'],
+    r.system.map(u => [u.unit, u.load, u.active, u.sub, u.description]), open));
+  $('failedUser').replaceChildren(r.userError
+    ? el('p', 'muted', 'User manager unavailable: ' + r.userError)
+    : simpleTable(['Unit', 'Load', 'Active', 'Sub', 'Description'],
+      r.user.map(u => [u.unit, u.load, u.active, u.sub, u.description]), open));
+}
+async function loadBoots() {
+  $('bootsList').textContent = 'Loading…';
+  const r = await window.logForge.boots();
+  $('bootsList').replaceChildren(simpleTable(['#', 'Boot ID', 'First entry', 'Last entry'],
+    r.boots.map(b => [String(b.index), b.id, b.first, b.last]),
+    cells => { showView('journal'); runQuery(cells[1]); }));
+  if (r.hint) $('bootsList').appendChild(el('p', 'hint', r.hint));
+}
+async function loadFiles() {
+  $('filesList').textContent = 'Loading…';
+  const r = await window.logForge.files();
+  const rows = r.files.map(f => [f.name, fmtBytes(f.size),
+    f.symlink ? 'link' : 'file',
+    !f.allowed ? 'refused (outside allowlist)' : f.readable ? 'readable' : 'not readable by your account']);
+  $('filesList').replaceChildren(simpleTable(['File', 'Size', 'Type', 'Access'], rows,
+    cells => openFile(cells[0])));
+  if (!r.files.length) $('filesList').appendChild(el('p', 'muted', 'No allowlisted log files exist on this system.'));
+}
+async function openFile(name) {
+  const r = await window.logForge.fileRead(name);
+  if (!r.ok) { $('filesList').appendChild(el('p', 'hint', r.error)); return; }
+  state.fileEntries = r.entries; state.fileRendered = 0;
+  $('filesPanel').hidden = true; $('fileViewPanel').hidden = false;
+  $('fileTitle').textContent = '/var/log/' + r.name;
+  $('fileMeta').textContent = `${fmtBytes(r.size)} total · read last ${fmtBytes(r.tailBytes)}` +
+    (r.truncatedHead ? ' (earlier content not read)' : '') + ` · ${r.entries.length} lines`;
+  renderFile(true);
+}
+function renderFile(reset) {
+  const needle = $('fileSearch').value.trim().toLowerCase();
+  const list = needle
+    ? state.fileEntries.filter(e => e.message.toLowerCase().includes(needle))
+    : state.fileEntries;
+  const box = $('fileEntries');
+  if (reset) { box.textContent = ''; state.fileRendered = 0; }
+  if (!list.length) box.appendChild(el('p', 'empty', 'No lines match.'));
+  const frag = document.createDocumentFragment();
+  const end = Math.min(list.length, state.fileRendered + RENDER_PAGE);
+  for (let i = state.fileRendered; i < end; i++) frag.appendChild(entryNode(list[i], needle));
+  box.appendChild(frag);
+  state.fileRendered = end;
+  $('fileShowMore').hidden = state.fileRendered >= list.length;
+}
+
+/* ---------- statistics ---------- */
+function barRows(container, items, red) {
+  container.textContent = '';
+  const max = Math.max(1, ...items.map(i => i.count));
+  for (const item of items) {
+    const row = el('div', 'bar-row');
+    row.appendChild(el('span', 'name', item.name));
+    const track = el('div', 'bar-track');
+    const fill = el('div', 'bar-fill' + (red && item.red ? ' red' : ''));
+    fill.style.width = Math.round(100 * item.count / max) + '%';
+    track.appendChild(fill); row.appendChild(track);
+    row.appendChild(el('span', '', String(item.count)));
+    container.appendChild(row);
+  }
+  if (!items.length) container.appendChild(el('p', 'muted', 'No data yet.'));
+}
+async function loadStats() {
+  const r = await window.logForge.stats();
+  const s = r.stats;
+  $('statsNote').textContent = s.total
+    ? `Statistics for the last journal query (${s.total} entries${r.search ? `, search “${r.search}”` : ''}). Engine: ${r.engine === 'rust' ? 'Rust helper' : 'JavaScript fallback'}.`
+    : 'Run a journal query first; statistics describe that result set.';
+  const cards = $('statsCards'); cards.textContent = '';
+  [['Total entries', s.total], ['Errors (err and above)', s.errors],
+   ['Warnings', s.byPriority[4]], ['Search matches', s.matches]].forEach(([lbl, num]) => {
+    const c = el('div', 'card');
+    c.appendChild(el('div', 'num', String(num)));
+    c.appendChild(el('div', 'lbl', lbl));
+    cards.appendChild(c);
+  });
+  barRows($('statsPriority'), PRIORITIES.map((name, i) =>
+    ({ name: `${i} ${name}`, count: s.byPriority[i], red: i <= 3 })), true);
+  barRows($('statsUnits'), s.topUnits.map(u => ({ name: u.unit, count: u.count })), false);
+  drawHourChart(s.byHour);
+}
+function drawHourChart(byHour) {
+  const canvas = $('statsHour');
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || 900, h = 140;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+  const max = Math.max(1, ...byHour);
+  const bw = (w - 40) / 24;
+  ctx.font = '11px sans-serif';
+  byHour.forEach((v, i) => {
+    const bh = (h - 34) * v / max;
+    ctx.fillStyle = '#e8b33c';
+    ctx.fillRect(24 + i * bw + 2, h - 22 - bh, Math.max(2, bw - 4), bh);
+    if (i % 3 === 0) { ctx.fillStyle = '#b8ad97'; ctx.fillText(String(i), 24 + i * bw + 2, h - 8); }
+  });
+  ctx.fillStyle = '#b8ad97';
+  ctx.fillText('max ' + max, 24, 14);
+}
+
+/* ---------- detail modal ---------- */
+function openDetail(e) {
+  state.detail = e;
+  const dl = $('detailBody'); dl.textContent = '';
+  [['Time', e.at ? new Date(e.at).toLocaleString() : '—'],
+   ['Priority', `${e.priority} (${PRIORITIES[e.priority]})`],
+   ['Unit', e.unit || '—'], ['PID', e.pid ? String(e.pid) : '—'],
+   ['Message', e.message]].forEach(([k, v]) => {
+    dl.appendChild(el('dt', '', k)); dl.appendChild(el('dd', '', v));
+  });
+  $('detailStatus').textContent = '';
+  $('detailModal').hidden = false;
+  $('detailClose').focus();
+}
+function closeDetail() { $('detailModal').hidden = true; state.detail = null; }
+
+/* ---------- settings / init ---------- */
+function applySettings(s) {
+  state.settings = s;
+  document.documentElement.style.setProperty('--log-font', s.fontSize + 'px');
+  document.body.classList.toggle('reduced-motion', s.reducedMotion);
+  $('entries').classList.toggle('wrap', s.wrap);
+  $('followEntries').classList.toggle('wrap', s.wrap);
+  $('fileEntries').classList.toggle('wrap', s.wrap);
+  $('wrapBtn').textContent = 'Wrap: ' + (s.wrap ? 'on' : 'off');
+  $('wrapBtn').setAttribute('aria-pressed', String(s.wrap));
+  $('qLines').value = String(s.lines); $('qScope').value = s.scope;
+  $('fScope').value = s.scope; $('followScroll').checked = s.autoscroll;
+  $('sFont').value = String(s.fontSize); $('sLines').value = String(s.lines);
+  $('sScope').value = s.scope; $('sWrap').checked = s.wrap;
+  $('sMotion').checked = s.reducedMotion; $('sScroll').checked = s.autoscroll;
+}
+
+async function init() {
+  const s = await window.logForge.settingsGet();
+  applySettings(s);
+  const guide = $('guideBody');
+  for (const [title, body] of window.LF_GUIDE) {
+    const item = el('div', 'guide-item');
+    item.appendChild(el('h3', '', title));
+    item.appendChild(el('p', '', body));
+    guide.appendChild(item);
+  }
+  try {
+    const info = await window.logForge.sysinfo();
+    $('sysChip').textContent = `${info.hostname} · ${info.user}` +
+      (info.diskUsage ? ` · journal ${info.diskUsage.replace(/^Archived and active journals take up /, '').replace(/ in the file system\.$/, '')}` : '');
+    $('engineNote').textContent = 'Statistics engine: ' + (info.engine === 'rust' ? 'Rust helper' : 'JavaScript fallback');
+    if (!info.likelySystemJournalAccess) {
+      $('queryHint').textContent = 'Your account is not in the systemd-journal or adm group, so system journal entries may be limited. LogForge shows only what your account may read and never asks for administrator rights.';
+      $('queryHint').hidden = false;
+    }
+  } catch { $('sysChip').textContent = 'System information unavailable'; }
+  try {
+    const r = await window.logForge.units();
+    const dl = $('unitList');
+    for (const u of r.units) { const o = el('option'); o.value = u; dl.appendChild(o); }
+  } catch {}
+  showView('journal', false);
+  runQuery();
+}
+
+$('hamburger').addEventListener('click', () => $('drawer').hidden ? openDrawer() : closeDrawer());
+$('scrim').addEventListener('click', closeDrawer);
+document.querySelectorAll('.nav-item').forEach(b =>
+  b.addEventListener('click', () => showView(b.dataset.view)));
+$('backBtn').addEventListener('click', () => {
+  const prev = state.history.pop();
+  if (prev) showView(prev, false);
+  $('backBtn').hidden = state.history.length === 0;
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { closeDrawer(); closeDetail(); }
+});
+$('queryBtn').addEventListener('click', () => runQuery());
+$('cancelBtn').addEventListener('click', async () => {
+  await window.logForge.cancel();
+  $('queryStatus').textContent = 'Query cancelled.';
+});
+$('qSearch').addEventListener('keydown', e => { if (e.key === 'Enter') runQuery(); });
+$('qUnit').addEventListener('keydown', e => { if (e.key === 'Enter') runQuery(); });
+$('qRange').addEventListener('change', () => {
+  const custom = $('qRange').value === 'custom';
+  $('sinceWrap').hidden = !custom; $('untilWrap').hidden = !custom;
+});
+$('showMore').addEventListener('click', () => renderEntries(false));
+$('wrapBtn').addEventListener('click', () => {
+  const wrap = !$('entries').classList.contains('wrap');
+  for (const id of ['entries', 'followEntries', 'fileEntries']) $(id).classList.toggle('wrap', wrap);
+  $('wrapBtn').textContent = 'Wrap: ' + (wrap ? 'on' : 'off');
+  $('wrapBtn').setAttribute('aria-pressed', String(wrap));
+});
+async function doExport(kind) {
+  if (!state.entries.length) { $('queryStatus').textContent = 'Nothing to export yet. Run a query first.'; return; }
+  const r = await window.logForge.exportEntries(kind, state.entries);
+  $('queryStatus').textContent = r.ok ? `Exported ${r.count} entries to ${r.filePath}`
+    : r.canceled ? 'Export cancelled.' : 'Export failed: ' + (r.error || 'unknown error');
+}
+$('exportTxt').addEventListener('click', () => doExport('txt'));
+$('exportJson').addEventListener('click', () => doExport('json'));
+
+$('followStart').addEventListener('click', startFollow);
+$('followStop').addEventListener('click', stopFollow);
+$('followPause').addEventListener('click', async () => {
+  const r = await window.logForge.followPause(!state.followPaused);
+  if (!r.ok) { followStatus(r.error); return; }
+  state.followPaused = r.paused;
+  $('followPause').textContent = r.paused ? 'Resume' : 'Pause';
+  $('followPause').setAttribute('aria-pressed', String(r.paused));
+  followStatus(r.paused
+    ? `Paused. New entries keep collecting into the bounded buffer (${r.buffered} buffered, ${r.dropped} dropped).`
+    : 'Following new journal entries…');
+});
+$('followClear').addEventListener('click', () => {
+  state.followEntries = []; state.followDropped = 0;
+  $('followEntries').textContent = '';
+  $('followCount').textContent = '';
+});
+window.logForge.onFollowBatch(onFollowBatch);
+window.logForge.onFollowEnded(() => {
+  if (state.followRunning) { state.followRunning = false;
+    $('followStart').disabled = false; $('followPause').disabled = true; $('followStop').disabled = true;
+    followStatus('Follow process ended.'); }
+});
+
+$('failedRefresh').addEventListener('click', loadFailed);
+$('bootsRefresh').addEventListener('click', loadBoots);
+$('filesRefresh').addEventListener('click', loadFiles);
+$('fileBack').addEventListener('click', () => {
+  $('fileViewPanel').hidden = true; $('filesPanel').hidden = false;
+});
+$('fileSearch').addEventListener('input', () => renderFile(true));
+$('fileShowMore').addEventListener('click', () => renderFile(false));
+$('statsRefresh').addEventListener('click', loadStats);
+$('settingsSave').addEventListener('click', async () => {
+  const s = await window.logForge.settingsSet({
+    fontSize: Number($('sFont').value), lines: Number($('sLines').value),
+    scope: $('sScope').value, wrap: $('sWrap').checked,
+    reducedMotion: $('sMotion').checked, autoscroll: $('sScroll').checked,
+  });
+  applySettings(s);
+  $('settingsStatus').textContent = 'Saved.';
+});
+$('githubBtn').addEventListener('click', () => window.logForge.openGithub());
+$('detailClose').addEventListener('click', closeDetail);
+$('detailModal').addEventListener('click', e => { if (e.target === $('detailModal')) closeDetail(); });
+$('detailCopy').addEventListener('click', async () => {
+  if (!state.detail) return;
+  await navigator.clipboard.writeText(lineText(state.detail));
+  $('detailStatus').textContent = 'Copied.';
+});
+$('detailUnit').addEventListener('click', () => {
+  if (!state.detail || !state.detail.unit) return;
+  $('qUnit').value = state.detail.unit;
+  closeDetail(); showView('journal'); runQuery();
+});
+
+init();

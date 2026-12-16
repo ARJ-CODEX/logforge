@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LogForge</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <button id="hamburger" class="icon-btn" aria-label="Open navigation menu" aria-expanded="false" aria-controls="drawer">☰</button>
+  <img src="icon-192.png" alt="" class="logo">
+  <div class="titles"><h1>LogForge</h1><p id="subtitle">Ubuntu journal and log viewer by A.R.J</p></div>
+  <div class="top-actions">
+    <button id="backBtn" class="btn ghost" hidden>← Back</button>
+    <span id="sysChip" class="chip" role="status">Loading system…</span>
+  </div>
+</header>
+
+<nav id="drawer" class="drawer" aria-label="Main navigation" hidden>
+  <button class="nav-item" data-view="journal">Journal</button>
+  <button class="nav-item" data-view="follow">Follow (live tail)</button>
+  <button class="nav-item" data-view="kernel">Kernel messages</button>
+  <button class="nav-item" data-view="failed">Failed units</button>
+  <button class="nav-item" data-view="boots">Boot list</button>
+  <button class="nav-item" data-view="files">Log files</button>
+  <button class="nav-item" data-view="stats">Statistics</button>
+  <button class="nav-item" data-view="guide">Guide</button>
+  <button class="nav-item" data-view="settings">Settings</button>
+  <button class="nav-item" data-view="pro">Pro &amp; Sponsor</button>
+  <p class="drawer-foot">FORGE · A.R.J<br><span id="engineNote"></span></p>
+</nav>
+<div id="scrim" class="scrim" hidden></div>
+
+<main id="main" tabindex="-1">
+  <!-- Journal / Kernel -->
+  <section id="view-journal" class="view">
+    <div class="panel">
+      <h2 id="journalTitle">Journal</h2>
+      <div class="controls">
+        <label>Scope
+          <select id="qScope"><option value="all">All accessible</option><option value="system">System</option><option value="user">User</option></select>
+        </label>
+        <label>Priority up to
+          <select id="qPriority">
+            <option value="">All priorities</option>
+            <option value="0">0 emerg</option><option value="1">1 alert</option>
+            <option value="2">2 crit</option><option value="3">3 err</option>
+            <option value="4">4 warning</option><option value="5">5 notice</option>
+            <option value="6">6 info</option><option value="7">7 debug</option>
+          </select>
+        </label>
+        <label>Unit
+          <input id="qUnit" list="unitList" placeholder="e.g. ssh.service" autocomplete="off" spellcheck="false">
+          <datalist id="unitList"></datalist>
+        </label>
+        <label>Time range
+          <select id="qRange">
+            <option value="boot">Current boot</option><option value="hour">Last hour</option>
+            <option value="today">Today</option><option value="all">All time (bounded)</option>
+            <option value="custom">Custom range</option>
+          </select>
+        </label>
+        <label id="sinceWrap" hidden>From <input id="qSince" type="datetime-local"></label>
+        <label id="untilWrap" hidden>To <input id="qUntil" type="datetime-local"></label>
+        <label>Max lines
+          <select id="qLines"><option>100</option><option>200</option><option>500</option>
+          <option selected>1000</option><option>2000</option><option>5000</option></select>
+        </label>
+        <label class="grow">Search text
+          <input id="qSearch" type="search" placeholder="Literal text search (case-insensitive)" autocomplete="off">
+        </label>
+      </div>
+      <div class="row-gap wrap-row">
+        <button id="queryBtn" class="btn primary">Run query</button>
+        <button id="cancelBtn" class="btn danger" disabled>Cancel</button>
+        <button id="wrapBtn" class="btn ghost" aria-pressed="true">Wrap: on</button>
+        <button id="exportTxt" class="btn ghost">Export .txt</button>
+        <button id="exportJson" class="btn ghost">Export .json</button>
+        <span id="queryStatus" class="muted" role="status"></span>
+      </div>
+      <p id="queryHint" class="hint" hidden></p>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Entries</h2><span id="entryCount" class="muted"></span></div>
+      <div id="entries" class="entries wrap" aria-label="Log entries"></div>
+      <div class="row-gap"><button id="showMore" class="btn ghost" hidden>Show more entries</button></div>
+    </div>
+  </section>
+
+  <!-- Follow -->
+  <section id="view-follow" class="view" hidden>
+    <div class="panel">
+      <h2>Follow (live tail)</h2>
+      <p class="muted">Streams new journal entries as they arrive. The buffer is capped at 5,000 entries; the oldest are dropped and counted. Pause keeps collecting into the bounded buffer without updating the screen.</p>
+      <div class="controls">
+        <label>Scope
+          <select id="fScope"><option value="all">All accessible</option><option value="system">System</option><option value="user">User</option></select>
+        </label>
+        <label>Priority up to
+          <select id="fPriority"><option value="">All priorities</option><option value="3">3 err</option>
+          <option value="4">4 warning</option><option value="6">6 info</option><option value="7">7 debug</option></select>
+        </label>
+        <label>Unit <input id="fUnit" list="unitList" placeholder="optional" autocomplete="off" spellcheck="false"></label>
+        <label class="grow">Search text <input id="fSearch" type="search" placeholder="optional literal filter" autocomplete="off"></label>
+      </div>
+      <div class="row-gap wrap-row">
+        <button id="followStart" class="btn primary">Start following</button>
+        <button id="followPause" class="btn ghost" disabled aria-pressed="false">Pause</button>
+        <button id="followStop" class="btn danger" disabled>Stop</button>
+        <button id="followClear" class="btn ghost">Clear</button>
+        <label class="check"><input type="checkbox" id="followScroll" checked> Auto-scroll</label>
+        <span id="followStatus" class="muted" role="status">Stopped.</span>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Live entries</h2><span id="followCount" class="muted"></span></div>
+      <div id="followEntries" class="entries wrap follow-box" aria-label="Live log entries"></div>
+    </div>
+  </section>
+
+  <!-- Failed units -->
+  <section id="view-failed" class="view" hidden>
+    <div class="panel">
+      <div class="panel-head"><h2>Failed units</h2><button id="failedRefresh" class="btn ghost small">Refresh</button></div>
+      <p class="muted">Units currently in a failed state. Select a unit to open its journal entries.</p>
+      <h3>System</h3><div id="failedSystem"></div>
+      <h3>User</h3><div id="failedUser"></div>
+    </div>
+  </section>
+
+  <!-- Boots -->
+  <section id="view-boots" class="view" hidden>
+    <div class="panel">
+      <div class="panel-head"><h2>Boot list</h2><button id="bootsRefresh" class="btn ghost small">Refresh</button></div>
+      <p class="muted">Recorded boots in the journal. Select a boot to view its entries.</p>
+      <div id="bootsList"></div>
+    </div>
+  </section>
+
+  <!-- Log files -->
+  <section id="view-files" class="view" hidden>
+    <div class="panel" id="filesPanel">
+      <div class="panel-head"><h2>Log files</h2><button id="filesRefresh" class="btn ghost small">Refresh</button></div>
+      <p class="muted">Only allowlisted plain-text files in <code>/var/log</code> that your account can read. Reading is tail-bounded (last 2 MiB, at most 5,000 lines). Links pointing outside the allowlist are refused.</p>
+      <div id="filesList"></div>
+    </div>
+    <div class="panel" id="fileViewPanel" hidden>
+      <div class="panel-head"><h2 id="fileTitle">File</h2>
+        <div class="row-gap">
+          <input id="fileSearch" type="search" placeholder="Filter lines" aria-label="Filter lines">
+          <button id="fileBack" class="btn ghost small">← Back to files</button>
+        </div></div>
+      <p id="fileMeta" class="muted"></p>
+      <div id="fileEntries" class="entries wrap"></div>
+      <div class="row-gap"><button id="fileShowMore" class="btn ghost" hidden>Show more lines</button></div>
+    </div>
+  </section>
+
+  <!-- Statistics -->
+  <section id="view-stats" class="view" hidden>
+    <div class="panel">
+      <div class="panel-head"><h2>Statistics</h2><button id="statsRefresh" class="btn ghost small">Recompute from last query</button></div>
+      <p class="muted" id="statsNote">Run a journal query first; statistics describe that result set.</p>
+      <div class="cards" id="statsCards"></div>
+      <div class="grid2">
+        <div><h3>By priority</h3><div id="statsPriority"></div></div>
+        <div><h3>Top units</h3><div id="statsUnits"></div></div>
+      </div>
+      <h3>By hour of day (local time)</h3>
+      <canvas id="statsHour" height="140" role="img" aria-label="Entries by hour of day chart"></canvas>
+    </div>
+  </section>
+
+  <!-- Guide -->
+  <section id="view-guide" class="view" hidden>
+    <div class="panel"><h2>Guide</h2><div id="guideBody"></div></div>
+  </section>
+
+  <!-- Settings -->
+  <section id="view-settings" class="view" hidden>
+    <div class="panel">
+      <h2>Settings</h2>
+      <div class="controls">
+        <label>Log font size
+          <select id="sFont"><option>13</option><option>14</option><option>15</option>
+          <option>16</option><option>18</option><option>20</option></select>
+        </label>
+        <label>Default max lines
+          <select id="sLines"><option>100</option><option>200</option><option>500</option>
+          <option>1000</option><option>2000</option><option>5000</option></select>
+        </label>
+        <label>Default scope
+          <select id="sScope"><option value="all">All accessible</option><option value="system">System</option><option value="user">User</option></select>
+        </label>
+      </div>
+      <label class="check block"><input type="checkbox" id="sWrap"> Wrap long lines by default</label>
+      <label class="check block"><input type="checkbox" id="sMotion"> Reduce motion</label>
+      <label class="check block"><input type="checkbox" id="sScroll"> Auto-scroll in follow mode</label>
+      <div class="row-gap"><button id="settingsSave" class="btn primary">Save settings</button>
+      <span id="settingsStatus" class="muted" role="status"></span></div>
+      <p class="muted">Settings are stored on this device only. LogForge sends no data over the network.</p>
+    </div>
+  </section>
+
+  <!-- Pro -->
+  <section id="view-pro" class="view" hidden>
+    <div class="panel">
+      <h2>Pro &amp; Sponsor</h2>
+      <p>A Pro tier and sponsorship path are planned architecture only in this release. There is no checkout, no wallet address, and no paid feature is required to use LogForge. The free version is complete for journal and log viewing.</p>
+      <p class="muted">Official details will be published by A.R.J when available.</p>
+      <button id="githubBtn" class="btn ghost">A.R.J on GitHub</button>
+    </div>
+  </section>
+</main>
+
+<div id="detailModal" class="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+    <div class="panel-head"><h2 id="detailTitle">Entry detail</h2>
+      <button id="detailClose" class="btn ghost small">Close</button></div>
+    <dl id="detailBody" class="detail"></dl>
+    <div class="row-gap">
+      <button id="detailCopy" class="btn primary small">Copy line</button>
+      <button id="detailUnit" class="btn ghost small">Show this unit</button>
+      <span id="detailStatus" class="muted" role="status"></span>
+    </div>
+  </div>
+</div>
+
+<script src="guide.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
