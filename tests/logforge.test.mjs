@@ -166,3 +166,33 @@ test('static safety: CSP offline, sandbox, no innerHTML with data, no shell', ()
   assert.ok(!app.includes('innerHTML'), 'renderer must not use innerHTML');
   assert.ok(!/https?:\/\/(?!github\.com\/ARJ-CODEX)/.test(html + app));
 });
+
+/* ---- GameBoost-pattern audit regressions (2026-12-17) ---- */
+test('CSP: stat bars via CSSOM, no inline style attributes', () => {
+  const rootDir = new URL('..', import.meta.url).pathname;
+  for (const f of ['app.js', 'index.html', 'guide.js']) {
+    const src = fs.readFileSync(rootDir + f, 'utf8');
+    assert.ok(!src.includes('style="'), f + ' must not emit inline style attributes');
+  }
+  const html = fs.readFileSync(rootDir + 'index.html', 'utf8');
+  assert.match(html, /style-src 'self'/);
+  assert.ok(!html.includes('unsafe-inline'));
+  assert.match(fs.readFileSync(rootDir + 'app.js', 'utf8'), /fill\.style\.width/);
+});
+test('spawn: detached groups, group kill, no unref escalation', () => {
+  const rootDir = new URL('..', import.meta.url).pathname;
+  const main = fs.readFileSync(rootDir + 'main.js', 'utf8');
+  assert.ok((main.match(/detached: true/g) || []).length >= 2);
+  assert.match(main, /killChildTree/);
+  assert.match(main, /watchChildExit\(child/);
+  assert.ok(!main.includes('.unref('));
+});
+test('path guard: log allowlist rejects traversal; realpath recheck present', () => {
+  assert.equal(core.validateLogFileName('../etc/passwd').ok, false);
+  assert.equal(core.validateLogFileName('/etc/passwd').ok, false);
+  assert.equal(core.validateLogFileName('syslog/../../etc/passwd').ok, false);
+  const rootDir = new URL('..', import.meta.url).pathname;
+  const main = fs.readFileSync(rootDir + 'main.js', 'utf8');
+  assert.match(main, /fsp\.realpath\(p\)/);
+  assert.match(main, /path\.dirname\(real\) !== '\/var\/log'/);
+});

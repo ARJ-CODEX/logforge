@@ -2,12 +2,14 @@
 // LogForge main process (A.R.J). Least-privilege IPC, execFile with fixed
 // argument arrays only (no shell), tracked children killed on cancel/quit.
 const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
+const { installBackLaw, killChildrenAndWait, waitUntil, killChildTree, watchChildExit } = require('./back-law');
 const fs = require('fs');
 const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
 const { execFile, spawn } = require('child_process');
 const core = require('./core');
+const crypto = require('crypto');
 
 const children = new Set();
 let win = null;
@@ -26,9 +28,13 @@ async function loadSettings() {
 async function saveSettings(next) {
   settings = core.validateSettings(next);
   await fsp.mkdir(path.dirname(settingsPath()), { recursive: true });
-  const tmp = settingsPath() + '.tmp';
-  await fsp.writeFile(tmp, JSON.stringify(settings, null, 2), { mode: 0o600 });
-  await fsp.rename(tmp, settingsPath());
+  // Unique exclusive temp per save: concurrent saves (or a planted symlink
+  // at a fixed temp name) can never overwrite each other's pending record.
+  const tmp = `${settingsPath()}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    await fsp.writeFile(tmp, JSON.stringify(settings, null, 2), { mode: 0o600, flag: 'wx' });
+    await fsp.rename(tmp, settingsPath());
+  } catch (e) { await fsp.rm(tmp, { force: true }).catch(() => {}); throw e; }
   return settings;
 }
 function scannerPath() {
@@ -42,11 +48,16 @@ function scannerPath() {
 function run(cmd, args, { timeoutMs = 20000, maxBytes = 32 * 1024 * 1024, input = null, cancellable = false } = {}) {
   return new Promise(resolve => {
     let out = '', err = '', done = false, child, truncated = false;
-    try { child = spawn(cmd, args, { stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'] }); }
+    try { child = spawn(cmd, args, { stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'], detached: true }); }
     catch (e) { return resolve({ code: -1, out, err: String(e), truncated }); }
     children.add(child);
     if (cancellable) queryChild = child;
-    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, timeoutMs);
+    let hardTimer = null;
+    const timer = setTimeout(() => {
+      killChildTree(child, 'SIGKILL');
+      hardTimer = setTimeout(() => finish(-1), 1500);
+    }, timeoutMs);
+    const cancelExitWatch = watchChildExit(child, code => finish(code));
     child.stdout.on('data', d => {
       if (out.length < maxBytes) out += d; else truncated = true;
     });
@@ -56,7 +67,8 @@ function run(cmd, args, { timeoutMs = 20000, maxBytes = 32 * 1024 * 1024, input 
     if (input != null) { child.stdin.on('error', () => {}); child.stdin.end(input); }
     function finish(code, e) {
       if (done) return; done = true;
-      clearTimeout(timer); children.delete(child);
+      clearTimeout(timer); if (hardTimer) clearTimeout(hardTimer);
+      cancelExitWatch(); children.delete(child);
       if (queryChild === child) queryChild = null;
       resolve({ code, out, err: e || err, truncated });
     }
@@ -74,7 +86,17 @@ function permissionHint(errText, scope) {
   return '';
 }
 
+let queryBusy = false;
 async function journalQuery(input) {
+  // Main-process claim: a second query would overwrite queryChild (making
+  // the first uncancellable) and race lastRawJournal for statistics.
+  if (queryBusy) return { ok: false, busy: true,
+    error: 'A journal query is already running. Cancel it or wait for it to finish.' };
+  queryBusy = true;
+  try { return await journalQueryClaimed(input); }
+  finally { queryBusy = false; }
+}
+async function journalQueryClaimed(input) {
   const v = core.validateQuery(input);
   if (!v.ok) return { ok: false, error: v.error };
   const q = v.query;
@@ -91,9 +113,12 @@ function stopFollow() {
   if (!follow) return { ok: true, wasRunning: false };
   const f = follow; follow = null;
   clearInterval(f.timer);
-  try { f.child.kill('SIGTERM'); } catch {}
-  setTimeout(() => { try { f.child.kill('SIGKILL'); } catch {} }, 1500).unref();
-  children.delete(f.child);
+  killChildTree(f.child, 'SIGTERM');
+  // No unref(): an unref'd escalation timer may never fire while quitting.
+  const t = setTimeout(() => killChildTree(f.child, 'SIGKILL'), 1500);
+  if (f.child.once) f.child.once('close', () => clearTimeout(t));
+  // Keep the child tracked until its close handler runs, so a confirmed
+  // exit can wait for it instead of leaving an orphaned journalctl.
   return { ok: true, wasRunning: true, dropped: f.dropped };
 }
 
@@ -103,14 +128,19 @@ function startFollow(input) {
   stopFollow();
   const q = v.query;
   let child;
-  try { child = spawn('journalctl', core.buildJournalArgs(q, true), { stdio: ['ignore', 'pipe', 'pipe'] }); }
+  try { child = spawn('journalctl', core.buildJournalArgs(q, true), { stdio: ['ignore', 'pipe', 'pipe'], detached: true }); }
   catch (e) { return { ok: false, error: String(e && e.message || e) }; }
   children.add(child);
   const state = { child, paused: false, pending: [], dropped: 0, buffer: '', timer: null };
   follow = state;
   child.stdout.on('data', d => {
     state.buffer += d;
-    if (state.buffer.length > 4 * 1024 * 1024) state.buffer = state.buffer.slice(-1024 * 1024);
+    if (state.buffer.length > 4 * 1024 * 1024) {
+      // Count what the safety trim discards instead of dropping silently.
+      const cut = state.buffer.length - 1024 * 1024;
+      state.dropped += (state.buffer.slice(0, cut).match(/\n/g) || []).length;
+      state.buffer = state.buffer.slice(-1024 * 1024);
+    }
     const lines = state.buffer.split('\n');
     state.buffer = lines.pop();
     const fresh = [];
@@ -212,6 +242,23 @@ async function statistics() {
   return { ok: true, engine: 'fallback', stats: core.computeStats(entries, search), search };
 }
 
+/* Back law (2026-12-17): closing the window asks Stay / Exit first,
+   with stronger wording while work is running; a confirmed exit runs
+   cleanup and waits for it, leaving no zombie processes. */
+let backLawBusy = 0;
+function backLawTrack(fn) {
+  backLawBusy++;
+  return Promise.resolve().then(fn).finally(() => { backLawBusy--; });
+}
+const backLaw = installBackLaw({
+  app, dialog, ipcMain, appName: 'LogForge',
+  runningDetail: 'Live follow mode or a journal query is running. Exiting will stop it.',
+  getRunning: () => !!follow || !!queryChild,
+  cleanup: async () => {
+    stopFollow();
+        await killChildrenAndWait(children);
+  },
+});
 function createWindow() {
   win = new BrowserWindow({
     width: 1240, height: 840, minWidth: 720, minHeight: 560,
@@ -221,6 +268,7 @@ function createWindow() {
       contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.removeMenu();
+  backLaw.guard(win);
   win.loadFile(path.join(__dirname, 'index.html'));
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', e => e.preventDefault());
@@ -235,7 +283,7 @@ else {
     await loadSettings();
     ipcMain.handle('lf:query', (_e, input) => journalQuery(input));
     ipcMain.handle('lf:cancel', () => {
-      if (queryChild) { try { queryChild.kill('SIGKILL'); } catch {} return { ok: true, cancelled: true }; }
+      if (queryChild) { killChildTree(queryChild, 'SIGKILL'); return { ok: true, cancelled: true }; }
       return { ok: true, cancelled: false };
     });
     ipcMain.handle('lf:follow-start', (_e, input) => startFollow(input));
@@ -274,6 +322,7 @@ else {
       const kind = input && input.kind;
       if (!['txt', 'json'].includes(kind)) return { ok: false, error: 'Invalid export type.' };
       const entries = core.validateExportEntries(input.entries);
+      const exportTruncated = Array.isArray(input.entries) && input.entries.length > entries.length;
       const { canceled, filePath } = await dialog.showSaveDialog(win, {
         title: 'Export LogForge entries',
         defaultPath: `logforge-export.${kind}`,
@@ -284,7 +333,7 @@ else {
         : JSON.stringify({ app: 'LogForge', owner: 'A.R.J', exportedAt: new Date().toISOString(),
             entries: entries.map(e => ({ ...e, priorityName: core.PRIORITIES[e.priority] })) }, null, 2);
       await fsp.writeFile(filePath, body, 'utf8');
-      return { ok: true, filePath, count: entries.length };
+      return { ok: true, filePath, count: entries.length, truncated: exportTruncated };
     });
     ipcMain.handle('lf:open-github', () => shell.openExternal('https://github.com/ARJ-CODEX'));
     createWindow();
@@ -293,7 +342,7 @@ else {
 }
 function killChildren() {
   stopFollow();
-  for (const c of children) { try { c.kill('SIGKILL'); } catch {} }
+  for (const c of children) killChildTree(c, 'SIGKILL');
   children.clear();
 }
 app.on('before-quit', killChildren);

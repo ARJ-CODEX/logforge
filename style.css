@@ -125,3 +125,17 @@ canvas{width:100%;background:#0d0d10;border:1px solid var(--line);border-radius:
 }
 body.reduced-motion *,body.reduced-motion *::before,body.reduced-motion *::after{
   animation:none!important;transition:none!important}
+
+/* Visual overflow audit 2026-12-17: a long log-file name in the file-view
+   panel head overflowed the viewport at 800px (flex children keep their
+   automatic min-width). Heads/rows may now shrink and wrap anywhere. */
+.panel-head>*,.row-gap>*{min-width:0}
+.panel h2,.panel h3{overflow-wrap:anywhere}
+.row-gap{flex-wrap:wrap}
+.controls label{min-width:min(150px,100%)}
+.controls label.grow{min-width:min(220px,100%)}
+.cards{grid-template-columns:repeat(auto-fit,minmax(min(168px,100%),1fr))}
+.card .num{font-variant-numeric:tabular-nums}
+.bar-row{grid-template-columns:minmax(0,110px) minmax(0,1fr) minmax(0,64px)}
+.bar-row>*{min-width:0;overflow-wrap:anywhere}
+.btn{overflow-wrap:anywhere}

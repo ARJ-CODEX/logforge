@@ -1,3 +1,24 @@
+# LogForge 1.0.1
+
+Back-law release by A.R.J. Native Linux desktop application: AppImage and
+.deb (x64), unsigned; verify downloads against SHA256SUMS.
+
+- Closing the window now asks Stay / Exit first, with stronger wording when
+  unsaved changes or a running operation would be lost.
+- Internal Back/navigation is immediate unless unsaved data or a running
+  operation is at stake, then it asks with clear Keep/Discard options.
+- A confirmed exit runs cleanup and waits for helper processes to end, so
+  no zombie or orphaned processes remain. Saved data and settings are
+  preserved.
+
+- Journal query and follow processes run in their own process group
+  and are killed as a group on timeout, cancel, stop, and exit; no
+  grandchild can hang a query or be left orphaned.
+
+- Permanent-test audit: journal queries take a main-process claim, settings saves use unique exclusive temp files, and dropped/truncated lines are reported.
+
+---
+
 # LogForge 1.0.0 — Release Notes
 
 Owner: A.R.J · Brand: FORGE · Platform: Ubuntu/Linux (x64)

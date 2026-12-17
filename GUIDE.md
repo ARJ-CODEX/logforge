@@ -4,8 +4,8 @@ LogForge by A.R.J (FORGE brand) is a native Ubuntu/Linux journal and log viewer.
 
 ## Install and start
 
-- AppImage: `chmod +x LogForge-1.0.0-linux-x86_64.AppImage`, then run it.
-- Debian package: `sudo apt install ./LogForge-1.0.0-linux-amd64.deb`, then launch LogForge from the applications menu.
+- AppImage: `chmod +x LogForge-1.0.1-linux-x86_64.AppImage`, then run it.
+- Debian package: `sudo apt install ./LogForge-1.0.1-linux-amd64.deb`, then launch LogForge from the applications menu.
 - Verify checksums with `sha256sum -c SHA256SUMS.txt` before installing.
 - Packages are unsigned in this release; your system may warn about that. Verify the checksum instead.
 
@@ -72,3 +72,7 @@ Verified bug reporters may opt in to be credited by name and GitHub profile as d
 ## License
 
 Proprietary A.R.J License. See `LICENSE`.
+
+## Closing the app and unsaved changes
+
+Closing the LogForge window always asks Stay or Exit first, so the app never closes by accident from its main screen. The question is stronger when there are unsaved changes or work is running, and choosing Stay leaves everything untouched. Leaving live follow mode while it is running asks whether to stop following or stay. Leaving Settings with unsaved changes asks whether to discard them or keep editing. Other navigation is immediate. After you confirm Exit, LogForge stops its own helper processes and waits for cleanup, so no zombie or orphaned processes are left behind. Your saved data and settings are preserved.

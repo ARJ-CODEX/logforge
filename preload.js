@@ -1,6 +1,7 @@
 'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('logForge', {
+  reportExitState: state => { ipcRenderer.invoke('back-law:state', state).catch(() => {}); },
   query: q => ipcRenderer.invoke('lf:query', q),
   cancel: () => ipcRenderer.invoke('lf:cancel'),
   followStart: q => ipcRenderer.invoke('lf:follow-start', q),
