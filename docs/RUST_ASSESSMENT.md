@@ -22,8 +22,8 @@ pessimistic and vary between runs):
 | 1 | 1298.5 ms | 748.5 ms | 1.73x |
 | 2 | 2847.6 ms | 1040.1 ms | 2.74x |
 
-Output was byte-identical between implementations in every run, and also
-identical on the real journal output of the build machine
+Output was byte-identical between implementations in every measured run
+above, and also identical on the real journal output of the build machine
 (`tests/simulate.mjs`, "rust == js on real journal"), in both UTC and a
 fixed-offset timezone. An earlier unoptimized Rust version measured only
 1.15x; zero-copy field extraction (borrowing field slices, unescaping only
@@ -39,7 +39,12 @@ journal, files, or the network.
 
 Known equivalence limits, stated honestly: hour buckets use the current
 local UTC offset passed by the main process, so entries from before a
-daylight-saving transition can land one hour off versus the JavaScript path;
-non-UTF8 journal messages (byte-array form) are counted but not
-search-matched by the helper, while JavaScript search-matches their decoded
-text. Neither affects counts by priority or unit.
+daylight-saving transition can land one hour off versus the JavaScript path.
+Three further divergences exist outside the measured inputs: an OSC escape
+terminated by ST (ESC \\) instead of BEL is stripped by JavaScript but can
+swallow following text in the helper's search matching; a malformed
+brace-delimited line (for example `{not json}`) is counted as an entry by the
+helper where JavaScript counts it as unreadable; and topUnits ties break by
+byte order in the helper versus `localeCompare` in JavaScript, so equal-count
+units can be ordered differently. Non-UTF8 journal messages (byte-array form)
+are decoded and search-matched by both implementations.

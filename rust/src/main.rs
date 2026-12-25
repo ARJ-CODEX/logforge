@@ -45,7 +45,22 @@ fn unescape(raw: &str) -> std::borrow::Cow<'_, str> {
             Some('u') => {
                 let hex: String = chars.by_ref().take(4).collect();
                 if let Ok(n) = u32::from_str_radix(&hex, 16) {
-                    if let Some(ch) = char::from_u32(n) { out.push(ch); }
+                    if (0xD800..0xDC00).contains(&n) {
+                        // High surrogate: combine with a following \uXXXX low
+                        // surrogate (JSON encodes astral characters this way).
+                        let mut peek = chars.clone();
+                        if peek.next() == Some('\\') && peek.next() == Some('u') {
+                            let hex2: String = peek.by_ref().take(4).collect();
+                            if let Ok(m) = u32::from_str_radix(&hex2, 16) {
+                                if (0xDC00..0xE000).contains(&m) {
+                                    chars = peek;
+                                    let cp = 0x10000 + ((n - 0xD800) << 10) + (m - 0xDC00);
+                                    if let Some(ch) = char::from_u32(cp) { out.push(ch); }
+                                    continue;
+                                }
+                            }
+                        }
+                    } else if let Some(ch) = char::from_u32(n) { out.push(ch); }
                 }
             }
             Some(other) => out.push(other),
@@ -58,7 +73,11 @@ fn unescape(raw: &str) -> std::borrow::Cow<'_, str> {
 /// Remove terminal escape sequences / control chars (matches core.sanitizeText
 /// for the purpose of search matching and unit names).
 fn strip_escapes(s: &str) -> std::borrow::Cow<'_, str> {
-    if !s.bytes().any(|b| b < 0x20 && b != b'\t' && b != b'\n') {
+    let hostile = |c: char| (c as u32) < 0x20 && c != '\t' && c != '\n'
+        || ('\u{7f}'..='\u{9f}').contains(&c)
+        || ('\u{202a}'..='\u{202e}').contains(&c)
+        || ('\u{2066}'..='\u{2069}').contains(&c) || c == '\u{feff}';
+    if !s.chars().any(hostile) {
         return std::borrow::Cow::Borrowed(s);
     }
     let mut out = String::with_capacity(s.len());
@@ -70,7 +89,7 @@ fn strip_escapes(s: &str) -> std::borrow::Cow<'_, str> {
                 Some(']') => { chars.next(); for n in chars.by_ref() { if n == '\u{7}' { break; } } }
                 _ => { chars.next(); }
             }
-        } else if (c as u32) >= 0x20 || c == '\t' || c == '\n' {
+        } else if !hostile(c) {
             out.push(c);
         }
     }
@@ -93,6 +112,17 @@ fn json_escape(s: &str) -> String {
     out
 }
 
+/// journal JSON encodes a non-UTF8 MESSAGE as a byte array: "MESSAGE":[104,105].
+/// Decode it (lossy) so search matching agrees with core.parseEntry.
+fn byte_array_message(line: &str) -> Option<String> {
+    let idx = line.find("\"MESSAGE\":[")?;
+    let rest = &line[idx + 11..];
+    let end = rest.find(']')?;
+    let bytes: Vec<u8> = rest[..end].split(',')
+        .filter_map(|t| t.trim().parse::<u8>().ok()).collect();
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let search = args.get(1).cloned().unwrap_or_default().to_lowercase();
@@ -104,7 +134,10 @@ fn main() {
     let mut units: HashMap<String, u64> = HashMap::new();
     let (mut total, mut errors, mut matches) = (0u64, 0u64, 0u64);
     for line in input.lines() {
-        if line.trim().is_empty() { continue; }
+        let trimmed = line.trim();
+        // Match core.parseJournalJson: unparseable / non-object lines are
+        // counted as bad there, never as entries in the statistics.
+        if trimmed.is_empty() || !trimmed.starts_with('{') || !trimmed.ends_with('}') { continue; }
         total += 1;
         let priority: i64 = raw_field(line, "PRIORITY")
             .and_then(|v| v.parse().ok()).unwrap_or(6);
@@ -117,7 +150,11 @@ fn main() {
             .or_else(|| raw_field(line, "_COMM"))
             .unwrap_or("");
         let unit_un = unescape(unit_raw);
-        let unit = strip_escapes(&unit_un).into_owned();
+        // core.sanitizeText caps unit names at 128 characters + marker.
+        let unit_clean = strip_escapes(&unit_un);
+        let unit: String = if unit_clean.chars().count() > 128 {
+            format!("{} \u{2026}[truncated]", unit_clean.chars().take(128).collect::<String>())
+        } else { unit_clean.into_owned() };
         if !unit.is_empty() { *units.entry(unit.clone()).or_insert(0) += 1; }
         if let Some(usec) = raw_field(line, "__REALTIME_TIMESTAMP")
             .and_then(|v| v.parse::<i64>().ok()) {
@@ -128,9 +165,18 @@ fn main() {
             }
         }
         if !search.is_empty() {
-            let message = raw_field(line, "MESSAGE").unwrap_or("");
+            let owned;
+            let message = match raw_field(line, "MESSAGE") {
+                Some(m) => m,
+                None => { owned = byte_array_message(line).unwrap_or_default(); &owned }
+            };
             let msg_un = unescape(message);
-            let clean = strip_escapes(&msg_un);
+            // core.sanitizeText caps messages at 4000 characters before
+            // search matching; do the same so both engines agree.
+            let msg_clean = strip_escapes(&msg_un);
+            let clean: String = if msg_clean.chars().count() > 4000 {
+                format!("{} \u{2026}[truncated]", msg_clean.chars().take(4000).collect::<String>())
+            } else { msg_clean.into_owned() };
             // Case-insensitive literal match over "message unit", as in core.js.
             let mut hay = String::with_capacity(clean.len() + unit.len() + 1);
             hay.push_str(&clean); hay.push(' '); hay.push_str(&unit);

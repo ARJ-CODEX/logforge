@@ -6,6 +6,7 @@ const MAX_LINES = 5000;
 const MAX_MESSAGE = 4000;
 const MAX_SEARCH = 200;
 const FOLLOW_CAP = 5000;
+const MAX_AT = 8640000000000000; // largest representable Date epoch-ms
 const RENDER_PAGE = 300;
 // Only these plain-text files under /var/log may ever be opened.
 const LOG_FILE_ALLOWLIST = [
@@ -24,7 +25,7 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Number.isFinite(+v) ? +v 
 function sanitizeText(input, cap = MAX_MESSAGE) {
   let s;
   if (Array.isArray(input)) { // journal JSON encodes non-UTF8 messages as byte arrays
-    s = Buffer.from(input.filter(b => Number.isInteger(b) && b >= 0 && b <= 255)).toString('utf8');
+    s = Buffer.from(input.slice(0, (cap + 16) * 4).filter(b => Number.isInteger(b) && b >= 0 && b <= 255)).toString('utf8');
   } else if (typeof input === 'string') s = input;
   else if (input == null) s = '';
   else s = String(input);
@@ -68,7 +69,8 @@ function validateQuery(input) {
   let boot = null;
   if (q.boot != null && q.boot !== '' && q.boot !== 'current') {
     if (typeof q.boot === 'string' && BOOT_ID_RE.test(q.boot)) boot = q.boot.toLowerCase();
-    else if (Number.isInteger(+q.boot) && +q.boot <= 0 && +q.boot >= -100) boot = String(+q.boot);
+    else if ((Number.isInteger(q.boot) || (typeof q.boot === 'string' && /^-?\d+$/.test(q.boot.trim())))
+      && +q.boot <= 0 && +q.boot >= -100) boot = String(+q.boot);
     else return { ok: false, error: 'Invalid boot identifier.' };
   }
   let since = null, until = null;
@@ -84,7 +86,9 @@ function validateQuery(input) {
   }
   let search = '';
   if (q.search != null && String(q.search).trim() !== '') {
-    search = sanitizeText(String(q.search).trim(), MAX_SEARCH);
+    // Single-line literal: fold pasted tabs/newlines to spaces so the
+    // journalctl --grep argument can never contain a raw control break.
+    search = sanitizeText(String(q.search).trim(), 10000).replace(/[\t\r\n]+/g, ' ');
     if (search.length > MAX_SEARCH) return { ok: false, error: 'Search text is too long.' };
   }
   const lines = [100, 200, 500, 1000, 2000, 5000].includes(+q.lines) ? +q.lines : 1000;
@@ -124,7 +128,7 @@ function buildJournalArgs(query, follow = false) {
 function parseEntry(obj) {
   if (!obj || typeof obj !== 'object') return null;
   const usec = Number(obj.__REALTIME_TIMESTAMP);
-  const at = Number.isFinite(usec) && usec > 0 ? Math.floor(usec / 1000) : null;
+  const at = Number.isFinite(usec) && usec > 0 && usec / 1000 <= MAX_AT ? Math.floor(usec / 1000) : null;
   let priority = Number(obj.PRIORITY);
   if (!Number.isInteger(priority) || priority < 0 || priority > 7) priority = 6;
   const unit = sanitizeText(obj._SYSTEMD_UNIT || obj.UNIT || obj.SYSLOG_IDENTIFIER || obj._COMM || '', 128);
@@ -195,10 +199,11 @@ function validateLogFileName(name) {
 function parsePlainLog(text, cap = MAX_LINES) {
   const lines = String(text || '').split('\n');
   const tail = lines.slice(-cap);
-  return tail.filter(l => l.length > 0).map(l => ({
-    at: null, priority: guessPriority(l), priorityName: PRIORITIES[guessPriority(l)],
-    unit: '', pid: null, message: sanitizeText(l),
-  }));
+  return tail.filter(l => l.length > 0).map(l => {
+    const priority = guessPriority(l);
+    return { at: null, priority, priorityName: PRIORITIES[priority],
+      unit: '', pid: null, message: sanitizeText(l) };
+  });
 }
 function guessPriority(line) {
   const s = String(line).toLowerCase();
@@ -244,7 +249,8 @@ function pushBounded(buffer, items, cap = FOLLOW_CAP) {
 }
 
 function formatEntryLine(e) {
-  const when = e.at ? new Date(e.at).toISOString() : '---------------------';
+  const d = e.at ? new Date(e.at) : null;
+  const when = d && Number.isFinite(d.getTime()) ? d.toISOString() : '---------------------';
   const who = e.unit ? (e.pid ? `${e.unit}[${e.pid}]` : e.unit) : '-';
   return `${when} ${PRIORITIES[e.priority] || 'info'} ${who}: ${e.message}`;
 }
@@ -254,7 +260,7 @@ function exportText(entries) {
 function validateExportEntries(input) {
   if (!Array.isArray(input)) return [];
   return input.slice(0, 20000).filter(e => e && typeof e === 'object').map(e => ({
-    at: Number.isFinite(+e.at) && +e.at > 0 ? +e.at : null,
+    at: Number.isFinite(+e.at) && +e.at > 0 && +e.at <= MAX_AT ? +e.at : null,
     priority: Number.isInteger(+e.priority) && +e.priority >= 0 && +e.priority <= 7 ? +e.priority : 6,
     unit: sanitizeText(e.unit || '', 128),
     pid: Number.isInteger(+e.pid) && +e.pid > 0 ? +e.pid : null,

@@ -64,7 +64,7 @@ contextBridge.exposeInMainWorld('logForge', {
     engine: 'rust', likelySystemJournalAccess: true,
     diskUsage: 'Archived and active journals take up 123.4G in the file system.' }),
   settingsGet: async () => settings,
-  settingsSet: async s => { settings = { ...settings, ...s }; return settings; },
+  settingsSet: async s => { settings = { ...settings, ...s }; return { ok: true, settings }; },
   exportEntries: async () => ({ ok: true, filePath: PATH, count: entries.length }),
   openGithub: async () => {},
 });

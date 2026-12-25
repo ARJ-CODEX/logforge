@@ -7,7 +7,7 @@ const RENDER_PAGE = 300, FOLLOW_CAP = 5000;
 const state = {
   view: 'journal', kernel: false, settings: null,
   entries: [], rendered: 0, search: '',
-  followEntries: [], followRunning: false, followPaused: false, followDropped: 0,
+  followEntries: [], followRunning: false, followPaused: false, followDropped: 0, followDroppedLocal: 0,
   fileEntries: [], fileRendered: 0, detail: null, history: [],
 };
 
@@ -54,8 +54,10 @@ function entryNode(e, search) {
   copy.setAttribute('aria-label', 'Copy this log line');
   copy.addEventListener('click', async ev => {
     ev.stopPropagation();
-    await navigator.clipboard.writeText(lineText(e));
-    copy.textContent = 'Copied';
+    try {
+      await navigator.clipboard.writeText(lineText(e));
+      copy.textContent = 'Copied';
+    } catch { copy.textContent = 'Copy failed'; }
     setTimeout(() => { copy.textContent = 'Copy'; }, 1200);
   });
   row.appendChild(copy);
@@ -100,7 +102,10 @@ function currentQuery(bootOverride) {
   return q;
 }
 
+let queryRunning = false;
 async function runQuery(bootOverride) {
+  if (queryRunning) return; // one renderer query at a time; main also claims
+  queryRunning = true;
   const q = currentQuery(bootOverride);
   $('queryBtn').disabled = true; $('cancelBtn').disabled = false;
   $('queryStatus').textContent = 'Querying journal…';
@@ -112,15 +117,20 @@ async function runQuery(bootOverride) {
     state.entries = r.entries; state.search = q.search;
     renderEntries(true);
     const ms = Math.round(performance.now() - t0);
-    $('queryStatus').textContent =
-      `${r.entries.length} entries in ${ms} ms` +
+    $('queryStatus').textContent = (r.cancelled
+      ? `Query cancelled — showing ${r.entries.length} partial entries`
+      : r.code !== 0
+        ? `Query incomplete (journalctl exit ${r.code}) — showing ${r.entries.length} entries`
+        : `${r.entries.length} entries in ${ms} ms`) +
       (r.truncated ? ' · output truncated at safety cap' : '') +
-      (r.bad ? ` · ${r.bad} unreadable lines skipped` : '');
+      (r.bad ? ` · ${r.bad} unreadable lines skipped` : '') +
+      (bootOverride ? ` · boot ${String(bootOverride).slice(0, 8)}…` : '');
     if (r.hint) { $('queryHint').textContent = r.hint; $('queryHint').hidden = false; }
     else if (r.stderr) { $('queryHint').textContent = r.stderr; $('queryHint').hidden = false; }
   } catch (e) {
     $('queryStatus').textContent = 'Query failed: ' + String(e && e.message || e);
   } finally {
+    queryRunning = false;
     $('queryBtn').disabled = false; $('cancelBtn').disabled = true;
   }
 }
@@ -137,7 +147,14 @@ function settingsDirty() {
     $('sMotion').checked !== s.reducedMotion ||
     $('sScroll').checked !== s.autoscroll;
 }
+let navigating = false;
 async function showView(view, push = true) {
+  if (navigating) return false;
+  navigating = true;
+  try { return await showViewNow(view, push); }
+  finally { navigating = false; }
+}
+async function showViewNow(view, push = true) {
   if (view !== state.view && state.view === 'follow' && state.followRunning) {
     const ok = await backLawConfirm({
       title: 'Stop live follow and leave?',
@@ -155,6 +172,7 @@ async function showView(view, push = true) {
     if (!ok) return false;
     applySettings(state.settings);
   }
+  const prevView = state.view;
   if (push && state.view !== view) state.history.push(state.view);
   state.view = view;
   state.kernel = view === 'kernel';
@@ -168,6 +186,9 @@ async function showView(view, push = true) {
   $('backBtn').hidden = state.history.length === 0;
   closeDrawer();
   if (view === 'kernel') runQuery();
+  // Journal and Kernel share one section/entries list: returning to Journal
+  // from Kernel must re-query, or kernel entries sit under the Journal title.
+  if (view === 'journal' && prevView === 'kernel') runQuery();
   if (view === 'failed') loadFailed();
   if (view === 'boots') loadBoots();
   if (view === 'files') loadFiles();
@@ -189,15 +210,17 @@ async function startFollow() {
   const q = { scope: $('fScope').value,
     priorityMax: $('fPriority').value === '' ? null : Number($('fPriority').value),
     unit: $('fUnit').value.trim(), search: $('fSearch').value.trim(), lines: 1000 };
-  const r = await window.logForge.followStart(q);
+  let r;
+  try { r = await window.logForge.followStart(q); }
+  catch (e) { followStatus('Could not start follow: ' + String(e && e.message || e)); return; }
   if (!r.ok) { followStatus(r.error); return; }
-  state.followRunning = true; state.followPaused = false;
+  state.followRunning = true; state.followPaused = false; state.followDroppedLocal = 0;
   $('followStart').disabled = true; $('followPause').disabled = false; $('followStop').disabled = false;
   $('followPause').textContent = 'Pause'; $('followPause').setAttribute('aria-pressed', 'false');
   followStatus('Following new journal entries…');
 }
 async function stopFollow() {
-  await window.logForge.followStop();
+  try { await window.logForge.followStop(); } catch { /* main also stops it on close */ }
   state.followRunning = false; state.followPaused = false;
   $('followStart').disabled = false; $('followPause').disabled = true; $('followStop').disabled = true;
   followStatus('Stopped. No follow process is running.');
@@ -206,12 +229,11 @@ function onFollowBatch(data) {
   const box = $('followEntries');
   if (!state.followEntries.length) box.textContent = '';
   for (const e of data.entries) state.followEntries.push(e);
-  let droppedLocal = 0;
   if (state.followEntries.length > FOLLOW_CAP) {
-    droppedLocal = state.followEntries.length - FOLLOW_CAP;
-    state.followEntries.splice(0, droppedLocal);
+    state.followDroppedLocal += state.followEntries.length - FOLLOW_CAP;
+    state.followEntries.splice(0, state.followEntries.length - FOLLOW_CAP);
   }
-  state.followDropped = (data.dropped || 0) + droppedLocal;
+  state.followDropped = (data.dropped || 0) + state.followDroppedLocal;
   // Rebuild only the visible tail (capped) to keep rendering bounded.
   const visible = state.followEntries.slice(-RENDER_PAGE);
   const frag = document.createDocumentFragment();
@@ -242,9 +264,12 @@ function simpleTable(headers, rows, onRow) {
 }
 async function loadFailed() {
   $('failedSystem').textContent = 'Loading…'; $('failedUser').textContent = '';
-  const r = await window.logForge.failed();
+  let r;
+  try { r = await window.logForge.failed(); }
+  catch (e) { $('failedSystem').textContent = 'Failed to load: ' + String(e && e.message || e); return; }
+  if (r.systemError) $('failedSystem').replaceChildren(el('p', 'hint', 'System manager unavailable: ' + r.systemError));
   const open = cells => { $('qUnit').value = cells[0]; $('qRange').value = 'boot'; showView('journal'); runQuery(); };
-  $('failedSystem').replaceChildren(simpleTable(['Unit', 'Load', 'Active', 'Sub', 'Description'],
+  if (!r.systemError) $('failedSystem').replaceChildren(simpleTable(['Unit', 'Load', 'Active', 'Sub', 'Description'],
     r.system.map(u => [u.unit, u.load, u.active, u.sub, u.description]), open));
   $('failedUser').replaceChildren(r.userError
     ? el('p', 'muted', 'User manager unavailable: ' + r.userError)
@@ -253,15 +278,23 @@ async function loadFailed() {
 }
 async function loadBoots() {
   $('bootsList').textContent = 'Loading…';
-  const r = await window.logForge.boots();
+  let r;
+  try { r = await window.logForge.boots(); }
+  catch (e) { $('bootsList').textContent = 'Failed to load: ' + String(e && e.message || e); return; }
   $('bootsList').replaceChildren(simpleTable(['#', 'Boot ID', 'First entry', 'Last entry'],
     r.boots.map(b => [String(b.index), b.id, b.first, b.last]),
-    cells => { showView('journal'); runQuery(cells[1]); }));
-  if (r.hint) $('bootsList').appendChild(el('p', 'hint', r.hint));
+    cells => { void (async () => {
+      if (await showView('journal')) { $('qRange').value = 'boot'; runQuery(cells[1]); }
+    })(); }));
+  if (r.error && !r.boots.length) $('bootsList').appendChild(el('p', 'hint', r.error));
+  else if (r.hint) $('bootsList').appendChild(el('p', 'hint', r.hint));
 }
 async function loadFiles() {
+  $('filesPanel').hidden = false; $('fileViewPanel').hidden = true;
   $('filesList').textContent = 'Loading…';
-  const r = await window.logForge.files();
+  let r;
+  try { r = await window.logForge.files(); }
+  catch (e) { $('filesList').textContent = 'Failed to load: ' + String(e && e.message || e); return; }
   const rows = r.files.map(f => [f.name, fmtBytes(f.size),
     f.symlink ? 'link' : 'file',
     !f.allowed ? 'refused (outside allowlist)' : f.readable ? 'readable' : 'not readable by your account']);
@@ -270,7 +303,9 @@ async function loadFiles() {
   if (!r.files.length) $('filesList').appendChild(el('p', 'muted', 'No allowlisted log files exist on this system.'));
 }
 async function openFile(name) {
-  const r = await window.logForge.fileRead(name);
+  let r;
+  try { r = await window.logForge.fileRead(name); }
+  catch (e) { $('filesList').appendChild(el('p', 'hint', 'Failed to open: ' + String(e && e.message || e))); return; }
   if (!r.ok) { $('filesList').appendChild(el('p', 'hint', r.error)); return; }
   state.fileEntries = r.entries; state.fileRendered = 0;
   $('filesPanel').hidden = true; $('fileViewPanel').hidden = false;
@@ -312,7 +347,9 @@ function barRows(container, items, red) {
   if (!items.length) container.appendChild(el('p', 'muted', 'No data yet.'));
 }
 async function loadStats() {
-  const r = await window.logForge.stats();
+  let r;
+  try { r = await window.logForge.stats(); }
+  catch (e) { $('statsNote').textContent = 'Statistics failed: ' + String(e && e.message || e); return; }
   const s = r.stats;
   $('statsNote').textContent = s.total
     ? `Statistics for the last journal query (${s.total} entries${r.search ? `, search “${r.search}”` : ''}). Engine: ${r.engine === 'rust' ? 'Rust helper' : 'JavaScript fallback'}.`
@@ -436,15 +473,32 @@ $('qRange').addEventListener('change', () => {
   $('sinceWrap').hidden = !custom; $('untilWrap').hidden = !custom;
 });
 $('showMore').addEventListener('click', () => renderEntries(false));
-$('wrapBtn').addEventListener('click', () => {
-  const wrap = !$('entries').classList.contains('wrap');
-  for (const id of ['entries', 'followEntries', 'fileEntries']) $(id).classList.toggle('wrap', wrap);
-  $('wrapBtn').textContent = 'Wrap: ' + (wrap ? 'on' : 'off');
-  $('wrapBtn').setAttribute('aria-pressed', String(wrap));
+$('wrapBtn').addEventListener('click', async () => {
+  if (!state.settings || $('wrapBtn').disabled) return;
+  const prev = state.settings.wrap;
+  const wrap = !prev;
+  const paint = value => {
+    for (const id of ['entries', 'followEntries', 'fileEntries']) $(id).classList.toggle('wrap', value);
+    $('wrapBtn').textContent = 'Wrap: ' + (value ? 'on' : 'off');
+    $('wrapBtn').setAttribute('aria-pressed', String(value));
+    $('sWrap').checked = value;
+  };
+  paint(wrap);
+  $('wrapBtn').disabled = true;
+  try {
+    const r = await window.logForge.settingsSet({ ...state.settings, wrap });
+    if (!r.ok) throw new Error(r.error || 'unknown error');
+    state.settings = r.settings; // persisted: survives restart, not dirty
+  } catch (e) {
+    paint(prev);
+    $('queryStatus').textContent = 'Could not save wrap setting: ' + String(e && e.message || e);
+  } finally { $('wrapBtn').disabled = false; }
 });
 async function doExport(kind) {
   if (!state.entries.length) { $('queryStatus').textContent = 'Nothing to export yet. Run a query first.'; return; }
-  const r = await window.logForge.exportEntries(kind, state.entries);
+  let r;
+  try { r = await window.logForge.exportEntries(kind, state.entries); }
+  catch (e) { $('queryStatus').textContent = 'Export failed: ' + String(e && e.message || e); return; }
   $('queryStatus').textContent = r.ok ? `Exported ${r.count} entries to ${r.filePath}` +
       (r.truncated ? ' (export truncated at 20000 entries)' : '')
     : r.canceled ? 'Export cancelled.' : 'Export failed: ' + (r.error || 'unknown error');
@@ -455,7 +509,9 @@ $('exportJson').addEventListener('click', () => doExport('json'));
 $('followStart').addEventListener('click', startFollow);
 $('followStop').addEventListener('click', stopFollow);
 $('followPause').addEventListener('click', async () => {
-  const r = await window.logForge.followPause(!state.followPaused);
+  let r;
+  try { r = await window.logForge.followPause(!state.followPaused); }
+  catch (e) { followStatus('Pause failed: ' + String(e && e.message || e)); return; }
   if (!r.ok) { followStatus(r.error); return; }
   state.followPaused = r.paused;
   $('followPause').textContent = r.paused ? 'Resume' : 'Pause';
@@ -465,7 +521,7 @@ $('followPause').addEventListener('click', async () => {
     : 'Following new journal entries…');
 });
 $('followClear').addEventListener('click', () => {
-  state.followEntries = []; state.followDropped = 0;
+  state.followEntries = []; state.followDropped = 0; state.followDroppedLocal = 0;
   $('followEntries').textContent = '';
   $('followCount').textContent = '';
 });
@@ -486,12 +542,16 @@ $('fileSearch').addEventListener('input', () => renderFile(true));
 $('fileShowMore').addEventListener('click', () => renderFile(false));
 $('statsRefresh').addEventListener('click', loadStats);
 $('settingsSave').addEventListener('click', async () => {
-  const s = await window.logForge.settingsSet({
-    fontSize: Number($('sFont').value), lines: Number($('sLines').value),
-    scope: $('sScope').value, wrap: $('sWrap').checked,
-    reducedMotion: $('sMotion').checked, autoscroll: $('sScroll').checked,
-  });
-  applySettings(s);
+  let r;
+  try {
+    r = await window.logForge.settingsSet({
+      fontSize: Number($('sFont').value), lines: Number($('sLines').value),
+      scope: $('sScope').value, wrap: $('sWrap').checked,
+      reducedMotion: $('sMotion').checked, autoscroll: $('sScroll').checked,
+    });
+  } catch (e) { $('settingsStatus').textContent = 'Save failed: ' + String(e && e.message || e); return; }
+  if (!r.ok) { $('settingsStatus').textContent = r.error; return; }
+  applySettings(r.settings);
   $('settingsStatus').textContent = 'Saved.';
 });
 $('githubBtn').addEventListener('click', () => window.logForge.openGithub());
@@ -499,8 +559,10 @@ $('detailClose').addEventListener('click', closeDetail);
 $('detailModal').addEventListener('click', e => { if (e.target === $('detailModal')) closeDetail(); });
 $('detailCopy').addEventListener('click', async () => {
   if (!state.detail) return;
-  await navigator.clipboard.writeText(lineText(state.detail));
-  $('detailStatus').textContent = 'Copied.';
+  try {
+    await navigator.clipboard.writeText(lineText(state.detail));
+    $('detailStatus').textContent = 'Copied.';
+  } catch { $('detailStatus').textContent = 'Copy failed.'; }
 });
 $('detailUnit').addEventListener('click', () => {
   if (!state.detail || !state.detail.unit) return;

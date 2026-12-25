@@ -1,7 +1,7 @@
 'use strict';
 // LogForge main process (A.R.J). Least-privilege IPC, execFile with fixed
 // argument arrays only (no shell), tracked children killed on cancel/quit.
-const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, session } = require('electron');
 const { installBackLaw, killChildrenAndWait, waitUntil, killChildTree, watchChildExit } = require('./back-law');
 const fs = require('fs');
 const fsp = require('fs/promises');
@@ -10,6 +10,7 @@ const path = require('path');
 const { execFile, spawn } = require('child_process');
 const core = require('./core');
 const crypto = require('crypto');
+const { StringDecoder } = require('string_decoder');
 
 const children = new Set();
 let win = null;
@@ -21,20 +22,40 @@ let follow = null;             // { child, paused, pending[], dropped, timer }
 
 function settingsPath() { return path.join(app.getPath('userData'), 'settings.json'); }
 async function loadSettings() {
-  try { settings = core.validateSettings(JSON.parse(await fsp.readFile(settingsPath(), 'utf8'))); }
-  catch { settings = core.validateSettings(null); }
+  let raw = null;
+  try { raw = await fsp.readFile(settingsPath(), 'utf8'); } catch { /* first run */ }
+  if (raw != null) {
+    try { settings = core.validateSettings(JSON.parse(raw)); return settings; }
+    catch {
+      // Corrupt settings: keep a backup copy instead of silently resetting
+      // and overwriting the only record on the next save.
+      await fsp.rename(settingsPath(), `${settingsPath()}.corrupt-${Date.now()}`).catch(() => {});
+    }
+  }
+  settings = core.validateSettings(null);
   return settings;
 }
-async function saveSettings(next) {
-  settings = core.validateSettings(next);
+let settingsSaveChain = Promise.resolve();
+function saveSettings(next) {
+  // Serialize saves: two overlapping saves must not rename out of order and
+  // leave the older record on disk while memory holds the newer one.
+  const job = settingsSaveChain.then(() => saveSettingsNow(next));
+  settingsSaveChain = job.catch(() => {});
+  return job;
+}
+async function saveSettingsNow(next) {
+  const validated = core.validateSettings(next);
   await fsp.mkdir(path.dirname(settingsPath()), { recursive: true });
   // Unique exclusive temp per save: concurrent saves (or a planted symlink
   // at a fixed temp name) can never overwrite each other's pending record.
   const tmp = `${settingsPath()}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
   try {
-    await fsp.writeFile(tmp, JSON.stringify(settings, null, 2), { mode: 0o600, flag: 'wx' });
+    await fsp.writeFile(tmp, JSON.stringify(validated, null, 2), { mode: 0o600, flag: 'wx' });
     await fsp.rename(tmp, settingsPath());
   } catch (e) { await fsp.rm(tmp, { force: true }).catch(() => {}); throw e; }
+  // Assign only after the rename succeeded: a failed save (full disk,
+  // permissions) must not make settings-get report unsaved values as saved.
+  settings = validated;
   return settings;
 }
 function scannerPath() {
@@ -55,18 +76,27 @@ function run(cmd, args, { timeoutMs = 20000, maxBytes = 32 * 1024 * 1024, input 
     let hardTimer = null;
     const timer = setTimeout(() => {
       killChildTree(child, 'SIGKILL');
-      hardTimer = setTimeout(() => finish(-1), 1500);
+      hardTimer = setTimeout(() => finish(-1, null, true), 1500);
     }, timeoutMs);
-    const cancelExitWatch = watchChildExit(child, code => finish(code));
+    const cancelExitWatch = watchChildExit(child, code => finish(code, null, true));
+    // StringDecoder: a multi-byte UTF-8 character split across pipe chunks
+    // must not become replacement characters in the parsed journal JSON.
+    const outDec = new StringDecoder('utf8'), errDec = new StringDecoder('utf8');
     child.stdout.on('data', d => {
-      if (out.length < maxBytes) out += d; else truncated = true;
+      const text = outDec.write(d);
+      if (out.length + text.length <= maxBytes) out += text;
+      else { out += text.slice(0, Math.max(0, maxBytes - out.length)); truncated = true; }
     });
-    child.stderr.on('data', d => { if (err.length < 100000) err += d; });
-    child.on('error', e => finish(-1, String(e && e.message || e)));
-    child.on('close', code => finish(code == null ? -1 : code));
+    child.stderr.on('data', d => { if (err.length < 100000) err += errDec.write(d); });
+    child.on('error', e => finish(-1, String(e && e.message || e), true));
+    child.on('close', code => { out += outDec.end(); err += errDec.end(); finish(code == null ? -1 : code); });
     if (input != null) { child.stdin.on('error', () => {}); child.stdin.end(input); }
-    function finish(code, e) {
+    function finish(code, e, killGroup = false) {
       if (done) return; done = true;
+      // Settling without 'close' (timeout / exit-grace / spawn error) means
+      // a grandchild may still hold the pipes: kill the whole group so it
+      // is not orphaned once this child leaves the tracked set.
+      if (killGroup) killChildTree(child, 'SIGKILL');
       clearTimeout(timer); if (hardTimer) clearTimeout(hardTimer);
       cancelExitWatch(); children.delete(child);
       if (queryChild === child) queryChild = null;
@@ -87,12 +117,13 @@ function permissionHint(errText, scope) {
 }
 
 let queryBusy = false;
+let queryCancelled = false;
 async function journalQuery(input) {
   // Main-process claim: a second query would overwrite queryChild (making
   // the first uncancellable) and race lastRawJournal for statistics.
   if (queryBusy) return { ok: false, busy: true,
     error: 'A journal query is already running. Cancel it or wait for it to finish.' };
-  queryBusy = true;
+  queryBusy = true; queryCancelled = false;
   try { return await journalQueryClaimed(input); }
   finally { queryBusy = false; }
 }
@@ -104,7 +135,7 @@ async function journalQueryClaimed(input) {
   const { entries, bad } = core.parseJournalJson(r.out, q.lines);
   lastRawJournal = r.out.slice(0, 32 * 1024 * 1024);
   lastQuerySearch = q.search;
-  return { ok: true, entries, bad, code: r.code, truncated: r.truncated,
+  return { ok: true, entries, bad, code: r.code, cancelled: queryCancelled, truncated: r.truncated,
     stderr: core.sanitizeText(r.err, 500), hint: permissionHint(r.err, q.scope),
     query: q, at: Date.now() };
 }
@@ -133,8 +164,9 @@ function startFollow(input) {
   children.add(child);
   const state = { child, paused: false, pending: [], dropped: 0, buffer: '', timer: null };
   follow = state;
+  const followDec = new StringDecoder('utf8');
   child.stdout.on('data', d => {
-    state.buffer += d;
+    state.buffer += followDec.write(d);
     if (state.buffer.length > 4 * 1024 * 1024) {
       // Count what the safety trim discards instead of dropping silently.
       const cut = state.buffer.length - 1024 * 1024;
@@ -172,8 +204,9 @@ async function listLogFiles() {
     const p = path.join('/var/log', name);
     try {
       const lst = await fsp.lstat(p);
-      const real = await fsp.realpath(p);
-      const realOk = path.dirname(real) === '/var/log' && core.LOG_FILE_ALLOWLIST.includes(path.basename(real));
+      let real = null;
+      try { real = await fsp.realpath(p); } catch { /* broken link: listed as refused */ }
+      const realOk = !!real && path.dirname(real) === '/var/log' && core.LOG_FILE_ALLOWLIST.includes(path.basename(real));
       let readable = false;
       try { await fsp.access(p, fs.constants.R_OK); readable = true; } catch {}
       files.push({ name, size: lst.size, mtime: lst.mtimeMs, symlink: lst.isSymbolicLink(),
@@ -200,11 +233,18 @@ async function readLogFile(input) {
     const cap = 2 * 1024 * 1024; // tail-read at most 2 MiB
     const start = Math.max(0, stat.size - cap);
     const buf = Buffer.alloc(Math.min(stat.size, cap));
-    await handle.read(buf, 0, buf.length, start);
-    let text = buf.toString('utf8');
+    // A single read() may return fewer bytes than requested; loop to EOF
+    // instead of silently presenting zero padding as the file tail.
+    let filled = 0;
+    while (filled < buf.length) {
+      const { bytesRead } = await handle.read(buf, filled, buf.length - filled, start + filled);
+      if (!bytesRead) break;
+      filled += bytesRead;
+    }
+    let text = buf.subarray(0, filled).toString('utf8');
     if (start > 0) text = text.slice(text.indexOf('\n') + 1); // drop partial first line
     const entries = core.parsePlainLog(text, core.MAX_LINES);
-    return { ok: true, name: v.name, size: stat.size, tailBytes: buf.length,
+    return { ok: true, name: v.name, size: stat.size, tailBytes: filled,
       truncatedHead: start > 0, entries };
   } catch (e) {
     return { ok: false, error: e.code === 'EACCES'
@@ -228,17 +268,20 @@ async function systemInfo() {
 }
 
 async function statistics() {
+  // Snapshot raw + search together: a query finishing mid-statistics must
+  // not pair the new result set with the previous search text.
   const search = lastQuerySearch;
+  const raw = lastRawJournal;
   const bin = scannerPath();
-  if (bin && lastRawJournal) {
+  if (bin && raw) {
     const offsetMin = -new Date().getTimezoneOffset();
     const r = await run(bin, [search, String(offsetMin)],
-      { timeoutMs: 15000, maxBytes: 1000000, input: lastRawJournal });
+      { timeoutMs: 15000, maxBytes: 1000000, input: raw });
     if (r.code === 0) {
       try { return { ok: true, engine: 'rust', stats: JSON.parse(r.out), search }; } catch {}
     }
   }
-  const { entries } = core.parseJournalJson(lastRawJournal, core.MAX_LINES);
+  const { entries } = core.parseJournalJson(raw, core.MAX_LINES);
   return { ok: true, engine: 'fallback', stats: core.computeStats(entries, search), search };
 }
 
@@ -272,6 +315,7 @@ function createWindow() {
   win.loadFile(path.join(__dirname, 'index.html'));
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', e => e.preventDefault());
+  win.webContents.on('will-attach-webview', e => e.preventDefault());
   win.on('closed', () => { win = null; stopFollow(); });
 }
 
@@ -280,45 +324,59 @@ if (!gotLock) app.quit();
 else {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.whenReady().then(async () => {
+    // Deny every web permission except sanitized clipboard write (Copy).
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) =>
+      cb(permission === 'clipboard-sanitized-write'));
     await loadSettings();
-    ipcMain.handle('lf:query', (_e, input) => journalQuery(input));
-    ipcMain.handle('lf:cancel', () => {
-      if (queryChild) { killChildTree(queryChild, 'SIGKILL'); return { ok: true, cancelled: true }; }
+    // Only the app's own window may use this IPC surface.
+    const handle = (channel, fn) => ipcMain.handle(channel, (event, ...args) => {
+      if (!win || event.sender !== win.webContents) throw new Error('Refused IPC from unknown sender.');
+      return fn(event, ...args);
+    });
+    handle('lf:query', (_e, input) => journalQuery(input));
+    handle('lf:cancel', () => {
+      if (queryChild) { queryCancelled = true; killChildTree(queryChild, 'SIGKILL'); return { ok: true, cancelled: true }; }
       return { ok: true, cancelled: false };
     });
-    ipcMain.handle('lf:follow-start', (_e, input) => startFollow(input));
-    ipcMain.handle('lf:follow-pause', (_e, input) => {
+    handle('lf:follow-start', (_e, input) => startFollow(input));
+    handle('lf:follow-pause', (_e, input) => {
       if (!follow) return { ok: false, error: 'Follow mode is not running.' };
       follow.paused = !!(input && input.paused);
       return { ok: true, paused: follow.paused, buffered: follow.pending.length, dropped: follow.dropped };
     });
-    ipcMain.handle('lf:follow-stop', () => stopFollow());
-    ipcMain.handle('lf:boots', async () => {
+    handle('lf:follow-stop', () => stopFollow());
+    handle('lf:boots', async () => {
       const r = await run('journalctl', ['--list-boots', '--no-pager'], { timeoutMs: 10000, maxBytes: 500000 });
-      return { ok: true, boots: core.parseBoots(r.out), hint: permissionHint(r.err, 'all') };
+      return { ok: true, boots: core.parseBoots(r.out), hint: permissionHint(r.err, 'all'),
+        error: r.code !== 0 ? core.sanitizeText(r.err, 300) || 'journalctl failed.' : '' };
     });
-    ipcMain.handle('lf:failed', async () => {
+    handle('lf:failed', async () => {
       const [sys, usr] = await Promise.all([
         run('systemctl', ['--failed', '--no-pager', '--plain', '--no-legend'], { timeoutMs: 10000, maxBytes: 500000 }),
         run('systemctl', ['--user', '--failed', '--no-pager', '--plain', '--no-legend'], { timeoutMs: 10000, maxBytes: 500000 }),
       ]);
       return { ok: true, system: core.parseFailedUnits(sys.out), user: core.parseFailedUnits(usr.out),
+        systemError: sys.code !== 0 ? core.sanitizeText(sys.err, 300) || 'systemctl failed.' : '',
         userError: usr.code !== 0 ? core.sanitizeText(usr.err, 300) : '' };
     });
-    ipcMain.handle('lf:units', async () => {
+    handle('lf:units', async () => {
       const [sys, usr] = await Promise.all([
         run('systemctl', ['list-units', '--all', '--no-pager', '--plain', '--no-legend'], { timeoutMs: 10000, maxBytes: 2000000 }),
         run('systemctl', ['--user', 'list-units', '--all', '--no-pager', '--plain', '--no-legend'], { timeoutMs: 10000, maxBytes: 2000000 }),
       ]);
-      return { ok: true, units: core.parseUnitNames(sys.out + '\n' + usr.out) };
+      return { ok: true, units: core.parseUnitNames(sys.out + '\n' + usr.out),
+        error: sys.code !== 0 && usr.code !== 0 ? 'systemctl unavailable.' : '' };
     });
-    ipcMain.handle('lf:files', () => listLogFiles());
-    ipcMain.handle('lf:file-read', (_e, input) => readLogFile(input));
-    ipcMain.handle('lf:stats', () => statistics());
-    ipcMain.handle('lf:sysinfo', () => systemInfo());
-    ipcMain.handle('lf:settings-get', () => settings);
-    ipcMain.handle('lf:settings-set', (_e, input) => saveSettings(input));
-    ipcMain.handle('lf:export', async (_e, input) => {
+    handle('lf:files', () => listLogFiles());
+    handle('lf:file-read', (_e, input) => readLogFile(input));
+    handle('lf:stats', () => statistics());
+    handle('lf:sysinfo', () => systemInfo());
+    handle('lf:settings-get', () => settings);
+    handle('lf:settings-set', async (_e, input) => {
+      try { return { ok: true, settings: await saveSettings(input) }; }
+      catch (e) { return { ok: false, error: 'Could not save settings: ' + String(e.message || e) }; }
+    });
+    handle('lf:export', async (_e, input) => {
       const kind = input && input.kind;
       if (!['txt', 'json'].includes(kind)) return { ok: false, error: 'Invalid export type.' };
       const entries = core.validateExportEntries(input.entries);
@@ -332,10 +390,11 @@ else {
       const body = kind === 'txt' ? core.exportText(entries)
         : JSON.stringify({ app: 'LogForge', owner: 'A.R.J', exportedAt: new Date().toISOString(),
             entries: entries.map(e => ({ ...e, priorityName: core.PRIORITIES[e.priority] })) }, null, 2);
-      await fsp.writeFile(filePath, body, 'utf8');
+      try { await fsp.writeFile(filePath, body, 'utf8'); }
+      catch (e) { return { ok: false, error: 'Could not write the export file: ' + String(e.message || e) }; }
       return { ok: true, filePath, count: entries.length, truncated: exportTruncated };
     });
-    ipcMain.handle('lf:open-github', () => shell.openExternal('https://github.com/ARJ-CODEX'));
+    handle('lf:open-github', () => shell.openExternal('https://github.com/ARJ-CODEX'));
     createWindow();
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   });

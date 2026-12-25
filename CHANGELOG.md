@@ -1,5 +1,20 @@
 # Changelog — LogForge
 
+## 1.0.2
+
+- Boot-list queries are labelled with their boot and only run after
+  navigation to the journal view succeeds; renderer queries cannot
+  double-fire.
+- Kernel view re-queries on entry, and returning to Journal after Kernel
+  re-queries instead of showing stale kernel results.
+- Entering Files always resets to the file list panel, keeping its Back
+  button to return from an open file.
+- Wrap toggle persists, stays in sync with Settings, and reverts with an
+  honest error if saving fails.
+- Documented Rust-helper/JavaScript statistics divergences verified
+  against the shipped helper.
+- Unsigned Linux x86_64 AppImage and .deb; verify the SHA-256 checksums.
+
 ## 1.0.1
 
 - Back law: closing the LogForge window now asks Stay / Exit first, with
@@ -10,8 +25,6 @@
   no zombie or orphaned processes remain. Saved data/config preserved.
 - Unsigned Linux x86_64 AppImage and .deb; verify the SHA-256 checksums.
 
-
-Owner: A.R.J.
 - Permanent-test audit: journal queries take a main-process claim, settings saves use unique exclusive temp files, and dropped/truncated lines are reported.
 
 ## 1.0.0

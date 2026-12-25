@@ -1,3 +1,27 @@
+# LogForge 1.0.2
+
+Hardening release by A.R.J (2026-12-25). Native Linux desktop
+application: AppImage and .deb (x64), unsigned; verify downloads
+against SHA256SUMS.
+
+- Boot-list queries are labelled with their boot and only run after
+  navigation to the journal view succeeds; renderer queries cannot
+  double-fire.
+- Kernel view re-queries on entry, and returning to Journal after Kernel
+  re-queries instead of showing stale kernel results.
+- Entering Files always resets to the file list panel.
+- Wrap toggle persists, stays in sync with Settings, and reverts with an
+  honest error if saving fails.
+- Documented Rust-helper/JavaScript statistics divergences verified
+  against the shipped helper.
+
+Downloads:
+- `LogForge-1.0.2-linux-x86_64.AppImage` — `chmod +x` and run.
+- `LogForge-1.0.2-linux-amd64.deb` — `sudo apt install ./LogForge-1.0.2-linux-amd64.deb`.
+- Verify with `sha256sum -c SHA256SUMS` before installing.
+
+---
+
 # LogForge 1.0.1
 
 Back-law release by A.R.J. Native Linux desktop application: AppImage and
@@ -59,8 +83,9 @@ Fully offline (CSP `connect-src 'none'`, no telemetry). Sandboxed renderer
 with context isolation and a narrow validated IPC surface. No shell is used
 anywhere; journal queries run with fixed argument arrays, bounded lines,
 timeouts, and output caps. Log content is sanitized and rendered as inert
-text only. Follow/query child processes are terminated on stop, view change,
-and app close.
+text only. Follow child processes are terminated on stop, view change, and
+app close; a running query is terminated on cancel and app close (it is not
+stopped by a view change).
 
 ## Known limits
 

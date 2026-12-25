@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "logforge-scan"
-version = "1.0.0"
+version = "1.0.2"
