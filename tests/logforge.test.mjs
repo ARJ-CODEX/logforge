@@ -164,7 +164,7 @@ test('static safety: CSP offline, sandbox, no innerHTML with data, no shell', ()
   assert.ok(!/shell:\s*true/.test(main));
   assert.ok(!main.includes('exec(') || main.includes('execFile'));
   assert.ok(!app.includes('innerHTML'), 'renderer must not use innerHTML');
-  assert.ok(!/https?:\/\/(?!github\.com\/ARJ-CODEX)/.test(html + app));
+  assert.ok(!/https?:\/\/(?!github\.com\/ARJ-CODEX|arj-apps\.pages\.dev|arj-donate\.pages\.dev)/.test(html + app));
 });
 
 /* ---- GameBoost-pattern audit regressions (2026-12-17) ---- */

@@ -1,5 +1,12 @@
 # Changelog — LogForge
 
+## 1.0.3
+
+- A.R.J links update: three circular icons (GitHub, A.R.J apps home,
+  and the coffee donate icon) now sit in the menu footer above
+  © A.R.J, with no bottom footer bar. You can support A.R.J voluntarily through the coffee icon in the app, which opens the official donate page: https://arj-donate.pages.dev. No feature is locked behind a donation.
+- Unsigned Linux x86_64 AppImage and .deb; verify the SHA-256 checksums.
+
 ## 1.0.2
 
 - Boot-list queries are labelled with their boot and only run after

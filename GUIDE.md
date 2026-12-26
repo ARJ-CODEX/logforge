@@ -4,8 +4,8 @@ LogForge by A.R.J (FORGE brand) is a native Ubuntu/Linux journal and log viewer.
 
 ## Install and start
 
-- AppImage: `chmod +x LogForge-1.0.2-linux-x86_64.AppImage`, then run it.
-- Debian package: `sudo apt install ./LogForge-1.0.2-linux-amd64.deb`, then launch LogForge from the applications menu.
+- AppImage: `chmod +x LogForge-1.0.3-linux-x86_64.AppImage`, then run it.
+- Debian package: `sudo apt install ./LogForge-1.0.3-linux-amd64.deb`, then launch LogForge from the applications menu.
 - Verify checksums with `sha256sum -c SHA256SUMS` before installing.
 - Packages are unsigned in this release; your system may warn about that. Verify the checksum instead.
 
@@ -55,7 +55,7 @@ LogForge is fully offline. It reads the journal and allowlisted log files locall
 
 ## Pro and sponsorship
 
-Planned architecture only in this release: no checkout, no wallet address, and no paid feature is required. Official details will be published by A.R.J when available.
+A Pro tier is planned architecture only in this release: no Pro checkout or license activation is active, and no paid feature is required. You can support A.R.J voluntarily through the coffee icon in the app, which opens the official donate page: https://arj-donate.pages.dev. No feature is locked behind a donation.
 
 ## Troubleshooting
 

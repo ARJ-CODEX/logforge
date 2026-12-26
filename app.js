@@ -554,7 +554,6 @@ $('settingsSave').addEventListener('click', async () => {
   applySettings(r.settings);
   $('settingsStatus').textContent = 'Saved.';
 });
-$('githubBtn').addEventListener('click', () => window.logForge.openGithub());
 $('detailClose').addEventListener('click', closeDetail);
 $('detailModal').addEventListener('click', e => { if (e.target === $('detailModal')) closeDetail(); });
 $('detailCopy').addEventListener('click', async () => {

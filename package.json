@@ -37,6 +37,8 @@
       "guide.js",
       "icon-192.png",
       "icon-512.png",
+      "arj-home.webp",
+      "arj-donate.webp",
       "LICENSE",
       "GUIDE.md"
     ],
@@ -91,5 +93,5 @@
     "test": "node --test tests/*.test.mjs",
     "build:scanner": "cargo build --release --manifest-path rust/Cargo.toml && cp rust/target/release/logforge-scan bin/logforge-scan"
   },
-  "version": "1.0.2"
+  "version": "1.0.3"
 }

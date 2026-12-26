@@ -139,3 +139,36 @@ body.reduced-motion *,body.reduced-motion *::before,body.reduced-motion *::after
 .bar-row{grid-template-columns:minmax(0,110px) minmax(0,1fr) minmax(0,64px)}
 .bar-row>*{min-width:0;overflow-wrap:anywhere}
 .btn{overflow-wrap:anywhere}
+
+/* A.R.J links: GitHub, apps home, donate */
+.arj-links{display:flex;align-items:center;justify-content:center;gap:14px}
+.arj-links a{width:46px;height:46px;flex:none;border-radius:50%;overflow:hidden;display:flex;align-items:center;justify-content:center;color:#f6d365;background:linear-gradient(160deg,#23232f,#101016);border:1px solid rgba(232,183,58,.55);box-shadow:0 8px 20px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,240,190,.28);transition:transform .18s ease}
+.arj-links a:hover{transform:translateY(-2px) scale(1.04);border-color:#e01e2b}
+.arj-links a:active{transform:scale(.93)}
+.arj-links svg{width:25px;height:25px;fill:currentColor}
+.arj-links img{width:100%;height:100%;object-fit:cover;display:block}
+.drawer-foot .arj-links{margin:14px 0 2px}
+.arj-copy{margin:5px 0 0;text-align:center;color:#aa9c78;font-size:11px;line-height:1.2;letter-spacing:.4px}
+@media(prefers-reduced-motion:reduce){.arj-links a{transition:none}}
+
+/* Menu-only A.R.J links (user law 2026-12-26): the menu/sidebar is
+   always open on desktop (hidden overlay drawer on narrow), so no
+   bottom footer bar in any state; the one icon set + © A.R.J live
+   in the menu footer and the old reserved strip is reclaimed
+   (--arj-strip stays 0). */
+:root{--arj-strip:0px}
+body{display:flex;flex-direction:column;height:calc(100vh - var(--arj-strip));overflow:hidden}
+.topbar{flex:none}
+main{flex:1;min-height:0;width:100%;overflow-y:auto;padding-bottom:32px;scrollbar-gutter:stable}
+.drawer{bottom:var(--arj-strip)}
+.scrim{bottom:var(--arj-strip)}
+.modal-backdrop{padding-bottom:calc(18px + var(--arj-strip))}
+.modal{max-height:100%}
+
+#toast,.toast{left:auto;right:18px;bottom:calc(var(--arj-strip) + 14px);transform:translateY(16px);max-width:min(440px,calc(50vw - 150px))}
+#toast.show,.toast.show{transform:none}
+@media(max-width:900px){#toast,.toast{left:50%;right:auto;top:84px;bottom:auto;transform:translate(-50%,-12px);max-width:min(92vw,560px)}#toast.show,.toast.show{transform:translate(-50%,0)}}
+
+body:has(.drawer:not([hidden])){--arj-strip:0px}
+body:has(.drawer:not([hidden]))
+@media(min-width:901px){body:has(.drawer:not([hidden])) #toast,body:has(.drawer:not([hidden])) .toast{bottom:22px}}
