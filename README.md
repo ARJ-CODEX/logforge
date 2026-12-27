@@ -45,6 +45,10 @@ https://arj-donate.pages.dev. No feature is locked behind a donation.
 
 Proprietary A.R.J License. See `LICENSE`. Owner: A.R.J. Official home: https://github.com/ARJ-CODEX
 
+## Version 1.0.4 — credit-text update
+
+Removed the "By A.R.J" credit text from the interface. The three circular A.R.J link icons (GitHub, A.R.J apps home, and the coffee donate icon) and © A.R.J remain in the menu footer, with no bottom footer bar. Existing settings and user data are preserved. You can support A.R.J voluntarily through the coffee icon in the app, which opens the official donate page: https://arj-donate.pages.dev. No feature is locked behind a donation.
+
 ## Version 1.0.3 — A.R.J links update
 
 Three circular A.R.J link icons (GitHub, A.R.J apps home, and the coffee
@@ -62,7 +66,7 @@ After you confirm Exit, LogForge stops its own helper processes and waits
 for cleanup, so no zombie or orphaned processes are left behind. Saved
 data and settings are preserved.
 
-Download LogForge 1.0.3 (AppImage or .deb, Linux x86_64, unsigned) from
+Download LogForge 1.0.4 (AppImage or .deb, Linux x86_64, unsigned) from
 the official releases page:
 https://github.com/ARJ-CODEX/logforge/releases — verify your download
 against the published `SHA256SUMS` before installing.
