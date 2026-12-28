@@ -1,5 +1,5 @@
 'use strict';
-/* logforge visual overflow audit by A.R.J (2026-12-17).
+/* logforge visual overflow audit (A.R.J) (2026-12-17).
    Renders every view (nav clicks) with hostile seeded data (long unbroken
    labels, paths, IPv6 addresses, huge numbers) at 800x600, 1024x768 and
    1280x800, plus a 22px root-font pass at 800x600 and 1024x768.

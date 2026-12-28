@@ -1,4 +1,4 @@
-/* A.R.J links by A.R.J: menu-only (user law 2026-12-26). The
+/* A.R.J links: menu-only (user law 2026-12-26). The
    menu/sidebar is always open on desktop (hidden overlay drawer on
    narrow), so no bottom footer bar in any state; the one icon set
    + © A.R.J live in the menu footer, strip reclaimed. */

@@ -69,15 +69,31 @@
           <option selected>1000</option><option>2000</option><option>5000</option></select>
         </label>
         <label class="grow">Search text
-          <input id="qSearch" type="search" placeholder="Literal text search (case-insensitive)" autocomplete="off">
+          <input id="qSearch" type="search" placeholder="Search text (case-insensitive)" autocomplete="off">
+        </label>
+        <label>Search mode
+          <select id="qSearchMode"><option value="literal">Literal</option><option value="regex">Regex (safe)</option></select>
         </label>
       </div>
+      <div class="row-gap wrap-row" aria-label="Saved query presets">
+        <label class="inline-label">Preset
+          <select id="presetSelect" aria-label="Saved query preset"></select>
+        </label>
+        <button id="presetApply" class="btn ghost">Apply preset</button>
+        <input id="presetName" type="text" placeholder="Preset name" maxlength="60" aria-label="New preset name">
+        <button id="presetSave" class="btn ghost">Save current as preset</button>
+        <button id="presetDelete" class="btn ghost">Delete preset</button>
+        <span id="presetStatus" class="muted" role="status"></span>
+      </div>
+      <p class="hint-note muted">Regex mode filters locally with a safety-checked pattern (no backreferences, lookaround, or nested quantifiers); the pattern is never sent to journalctl. Saved presets, alert rules, and bookmarks are stored on this device only.</p>
       <div class="row-gap wrap-row">
         <button id="queryBtn" class="btn primary">Run query</button>
         <button id="cancelBtn" class="btn danger" disabled>Cancel</button>
         <button id="wrapBtn" class="btn ghost" aria-pressed="true">Wrap: on</button>
         <button id="exportTxt" class="btn ghost">Export .txt</button>
         <button id="exportJson" class="btn ghost">Export .json</button>
+        <button id="exportCsv" class="btn ghost">Export .csv</button>
+        <button id="exportSummary" class="btn ghost">Incident summary (.md)</button>
         <span id="queryStatus" class="muted" role="status"></span>
       </div>
       <p id="queryHint" class="hint" hidden></p>
@@ -86,6 +102,12 @@
       <div class="panel-head"><h2>Entries</h2><span id="entryCount" class="muted"></span></div>
       <div id="entries" class="entries wrap" aria-label="Log entries"></div>
       <div class="row-gap"><button id="showMore" class="btn ghost" hidden>Show more entries</button></div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><h2>Bookmarks</h2><span id="bookmarkCount" class="muted"></span></div>
+      <p class="muted">Use the ☆ button on any entry to bookmark it. Bookmarks persist on this device (at most 200).</p>
+      <div id="bookmarkList"></div>
+      <span id="bookmarkStatus" class="muted" role="status"></span>
     </div>
   </section>
 
@@ -103,7 +125,10 @@
           <option value="4">4 warning</option><option value="6">6 info</option><option value="7">7 debug</option></select>
         </label>
         <label>Unit <input id="fUnit" list="unitList" placeholder="optional" autocomplete="off" spellcheck="false"></label>
-        <label class="grow">Search text <input id="fSearch" type="search" placeholder="optional literal filter" autocomplete="off"></label>
+        <label class="grow">Search text <input id="fSearch" type="search" placeholder="optional filter" autocomplete="off"></label>
+        <label>Search mode
+          <select id="fSearchMode"><option value="literal">Literal</option><option value="regex">Regex (safe)</option></select>
+        </label>
       </div>
       <div class="row-gap wrap-row">
         <button id="followStart" class="btn primary">Start following</button>
@@ -113,6 +138,36 @@
         <label class="check"><input type="checkbox" id="followScroll" checked> Auto-scroll</label>
         <span id="followStatus" class="muted" role="status">Stopped.</span>
       </div>
+    </div>
+    <div class="panel">
+      <h2>Alert rules</h2>
+      <p class="muted">Rules match new follow entries by pattern, priority, and unit. Notifications are rate-limited: a per-rule cooldown plus at most 5 alerts per minute overall; suppressed matches are counted. Rule edits apply to a running follow immediately.</p>
+      <div class="controls">
+        <label>Rule name <input id="aName" type="text" placeholder="e.g. SSH failures" maxlength="60"></label>
+        <label class="grow">Pattern <input id="aPattern" type="search" placeholder="text or safe regex" autocomplete="off"></label>
+        <label>Pattern mode
+          <select id="aMode"><option value="literal">Literal</option><option value="regex">Regex (safe)</option></select>
+        </label>
+        <label>Priority up to
+          <select id="aPriority"><option value="">Any</option><option value="3">3 err</option>
+          <option value="4">4 warning</option><option value="6">6 info</option></select>
+        </label>
+        <label>Unit contains <input id="aUnit" type="text" placeholder="optional" autocomplete="off" spellcheck="false"></label>
+        <label>Cooldown
+          <select id="aCooldown"><option value="0">None</option><option value="10">10 seconds</option>
+          <option value="30">30 seconds</option><option value="60" selected>1 minute</option>
+          <option value="300">5 minutes</option><option value="900">15 minutes</option>
+          <option value="3600">1 hour</option></select>
+        </label>
+      </div>
+      <div class="row-gap wrap-row">
+        <button id="alertAdd" class="btn primary">Add alert rule</button>
+        <label class="check"><input type="checkbox" id="alertNotify" checked> Desktop notifications</label>
+        <span id="alertStatus" class="muted" role="status"></span>
+      </div>
+      <div id="alertRuleList"></div>
+      <h3>Recent alerts</h3>
+      <div id="alertHistory"><p class="muted">No alerts yet this session.</p></div>
     </div>
     <div class="panel">
       <div class="panel-head"><h2>Live entries</h2><span id="followCount" class="muted"></span></div>
@@ -170,6 +225,10 @@
       </div>
       <h3>By hour of day (local time)</h3>
       <canvas id="statsHour" height="140" role="img" aria-label="Entries by hour of day chart"></canvas>
+      <h3>Error-spike timeline</h3>
+      <p class="muted" id="timelineNote">Errors (err and above) per time bucket for the last query. Buckets at or above the spike threshold are listed below the chart.</p>
+      <canvas id="statsTimeline" height="140" role="img" aria-label="Error spike timeline chart"></canvas>
+      <div id="spikeList"></div>
     </div>
   </section>
 

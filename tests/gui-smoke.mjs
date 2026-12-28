@@ -143,6 +143,48 @@ try {
   check('no page overflow at 760px / 20px log font',
     overflow.docOverflow === false && overflow.bad.length === 0, JSON.stringify(overflow));
 
+  // Keyboard + highlight honesty (fresh5): zero-length regex highlight
+  // must not duplicate text; entry rows open detail with Enter; the
+  // modal traps Tab and Escape restores focus to the row.
+  await evaluate(`document.getElementById('qRange').value='hour';
+    document.getElementById('qSearch').value='z{0}';
+    document.getElementById('qSearchMode').value='regex';
+    document.getElementById('queryBtn').click(); true`);
+  await sleep(2500);
+  const dup = await evaluate(`(() => {
+    const msgs = [...document.querySelectorAll('#entries .msg')];
+    return { rows: msgs.length,
+      marks: document.querySelectorAll('#entries mark').length,
+      maxLen: Math.max(0, ...msgs.map(m => m.textContent.length)) };
+  })()`);
+  check('zero-length regex highlight duplicates nothing',
+    dup.rows > 0 && dup.marks === 0 && dup.maxLen <= 4014, JSON.stringify(dup));
+  const kb = await evaluate(`(() => {
+    const row = document.querySelector('#entries .entry');
+    if (!row) return { ok: false, why: 'no row' };
+    row.focus();
+    const focused = document.activeElement === row;
+    row.dispatchEvent(new KeyboardEvent('keydown',
+      { key: 'Enter', bubbles: true, cancelable: true }));
+    const opened = !document.getElementById('detailModal').hidden;
+    const focusInModal = document.getElementById('detailModal')
+      .contains(document.activeElement);
+    document.getElementById('detailUnit').focus();
+    document.dispatchEvent(new KeyboardEvent('keydown',
+      { key: 'Tab', bubbles: true, cancelable: true }));
+    const trapped = document.activeElement ===
+      document.getElementById('detailClose');
+    document.dispatchEvent(new KeyboardEvent('keydown',
+      { key: 'Escape', bubbles: true, cancelable: true }));
+    const closed = document.getElementById('detailModal').hidden;
+    const restored = document.activeElement === row;
+    return { ok: focused && opened && focusInModal && trapped && closed && restored,
+      focused, opened, focusInModal, trapped, closed, restored };
+  })()`);
+  check('keyboard: row Enter opens detail, Tab trapped, Escape restores',
+    kb.ok === true, JSON.stringify(kb));
+  await evaluate(`document.getElementById('qSearchMode').value='literal'; true`);
+
   await send('Emulation.clearDeviceMetricsOverride');
   await evaluate(`document.getElementById('qSearch').value='';
     document.getElementById('qRange').value='boot';

@@ -45,11 +45,11 @@
     "linux": {
       "artifactName": "LogForge-${version}-linux-${arch}.${ext}",
       "category": "System",
-      "description": "LogForge by A.R.J: systemd journal viewer with priority, unit, time and text filters, live follow mode, failed units, boot list, kernel messages, allowlisted log files, statistics, and export for Ubuntu/Linux. https://github.com/ARJ-CODEX",
+      "description": "LogForge (A.R.J): systemd journal viewer with priority, unit, time and text/regex filters, saved presets, follow alert rules, failed units, boot list, kernel messages, allowlisted log files, statistics, error-spike timeline, and export for Ubuntu/Linux. https://github.com/ARJ-CODEX",
       "desktop": {
         "entry": {
           "Categories": "System;Utility;Monitor;",
-          "Comment": "Ubuntu journal and log viewer by A.R.J",
+          "Comment": "Ubuntu journal and log viewer (A.R.J)",
           "Keywords": "journal;logs;systemd;viewer;ubuntu;",
           "Name": "LogForge",
           "StartupWMClass": "LogForge"
@@ -58,7 +58,7 @@
       "icon": "icon-512.png",
       "maintainer": "A.R.J <ARJ-CODEX@users.noreply.github.com>",
       "syncDesktopName": true,
-      "synopsis": "Ubuntu journal and log viewer by A.R.J.",
+      "synopsis": "Ubuntu journal and log viewer (A.R.J).",
       "target": [
         {
           "arch": [
@@ -76,9 +76,9 @@
     },
     "productName": "LogForge"
   },
-  "description": "LogForge by A.R.J: Ubuntu journal and log viewer with filters, live follow, failed units, boot list, log files, and statistics.",
+  "description": "LogForge (A.R.J): Ubuntu journal and log viewer with saved presets, alert rules, safe regex search, follow mode, failed units, boot list, log files, statistics, and CSV/incident-summary export.",
   "devDependencies": {
-    "electron": "^35.0.0",
+    "electron": "^45.8.2",
     "electron-builder": "^26.0.0"
   },
   "homepage": "https://github.com/ARJ-CODEX",
@@ -93,5 +93,5 @@
     "test": "node --test tests/*.test.mjs",
     "build:scanner": "cargo build --release --manifest-path rust/Cargo.toml && cp rust/target/release/logforge-scan bin/logforge-scan"
   },
-  "version": "1.0.4"
+  "version": "1.0.13"
 }

@@ -1,5 +1,5 @@
 'use strict';
-/* LogForge overflow-audit stub by A.R.J (2026-12-17). Hostile seeded data:
+/* LogForge overflow-audit stub (A.R.J) (2026-12-17). Hostile seeded data:
    long unbroken unit names/messages, huge counts, long boot IDs and file
    names, so tools/ui-overflow.js can prove nothing overflows its frame. */
 const { contextBridge } = require('electron');
@@ -33,6 +33,17 @@ contextBridge.exposeInMainWorld('logForge', {
   followStop: async () => ({ ok: true, wasRunning: true, dropped: 12345 }),
   onFollowBatch: cb => { followCb = cb; },
   onFollowEnded: () => {},
+  onFollowAlerts: () => {},
+  dataGet: async () => ({
+    presets: [{ id: 'p-long', name: LONG, scope: 'all', priorityMax: 3, unit: '',
+      range: 'boot', lines: 1000, search: LONG, searchMode: 'literal', kernel: false }],
+    alertRules: [{ id: 'r-long', name: LONG, pattern: LONG, mode: 'literal',
+      priorityMax: 3, unit: LONG, cooldownSec: 60, enabled: true }],
+    bookmarks: [{ at: now, priority: 3, unit: LONG + '.service', pid: 123456789,
+      message: LONG + ' ' + PATH, key: 'k-long', note: '' }],
+    notifyAlerts: true,
+  }),
+  dataSet: async d => ({ ok: true, data: d }),
   boots: async () => ({ ok: true, hint: LONG, boots: [
     { index: -123456, id: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6' + LONG,
       first: 'Wed 2026-12-17 04:45:36 +0330 ' + LONG,
@@ -59,7 +70,11 @@ contextBridge.exposeInMainWorld('logForge', {
     topUnits: [{ unit: LONG + '.service', count: 12345678 },
       { unit: 'kernel', count: 9876543 }],
     byHour: Array.from({ length: 24 }, (_, i) => (i + 1) * 123456),
-  } }),
+  }, timeline: { bucketMs: 60000, threshold: 12345,
+    buckets: Array.from({ length: 48 }, (_, i) => ({
+      start: now - (48 - i) * 60000, end: now - (47 - i) * 60000,
+      total: 123456, errors: (i + 1) * 1234 })),
+    spikes: [{ start: now - 60000, end: now, errors: 987654, total: 1234567 }] } }),
   sysinfo: async () => ({ ok: true, hostname: LONG, user: LONG, uid: 1000,
     engine: 'rust', likelySystemJournalAccess: true,
     diskUsage: 'Archived and active journals take up 123.4G in the file system.' }),

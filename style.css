@@ -170,5 +170,20 @@ main{flex:1;min-height:0;width:100%;overflow-y:auto;padding-bottom:32px;scrollba
 @media(max-width:900px){#toast,.toast{left:50%;right:auto;top:84px;bottom:auto;transform:translate(-50%,-12px);max-width:min(92vw,560px)}#toast.show,.toast.show{transform:translate(-50%,0)}}
 
 body:has(.drawer:not([hidden])){--arj-strip:0px}
-body:has(.drawer:not([hidden]))
 @media(min-width:901px){body:has(.drawer:not([hidden])) #toast,body:has(.drawer:not([hidden])) .toast{bottom:22px}}
+
+/* Paid-feature upgrade: presets, alert rules, bookmarks */
+.inline-label{display:inline-flex;align-items:center;gap:8px;color:var(--muted);font-size:14px;min-width:0}
+.inline-label select{max-width:min(420px,80vw)}
+#presetName{min-width:min(200px,100%)}
+.hint-note{font-size:13px;margin:8px 0 0;overflow-wrap:anywhere}
+.rule-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 10px;
+  border:1px solid var(--line);border-radius:10px;margin:8px 0;background:var(--surface);min-width:0}
+.rule-row>*{min-width:0;overflow-wrap:anywhere}
+.rule-row input[type=checkbox]{width:20px;height:20px;accent-color:var(--gold);flex:none}
+.rule-name{font-weight:700;color:var(--gold2)}
+.bookmark-msg{flex:1;min-width:min(220px,100%);overflow-wrap:anywhere;
+  font-family:ui-monospace,"DejaVu Sans Mono",monospace;font-size:13px}
+.star-btn{font-size:14px;line-height:1}
+#alertHistory .hint{margin:6px 0;overflow-wrap:anywhere}
+#spikeList .hint{margin:6px 0;overflow-wrap:anywhere}

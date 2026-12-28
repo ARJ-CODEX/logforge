@@ -1,6 +1,6 @@
 [package]
 name = "logforge-scan"
-version = "1.0.4"
+version = "1.0.13"
 edition = "2021"
 
 [profile.release]

@@ -52,7 +52,7 @@ test('buildJournalArgs: fixed shape, no shell metacharacters unescaped', () => {
   assert.deepEqual(args.slice(0, 4), ['--no-pager', '-o', 'json', '--lines']);
   assert.ok(args.includes('--user') && args.includes('0..4') && args.includes('-b'));
   const g = args[args.indexOf('-g') + 1];
-  assert.equal(g, 'x\\|y\\;z');
+  assert.equal(g, 'x\\|y;z'); // ; is literal in PCRE, only metachars escape
   const follow = core.buildJournalArgs(query, true);
   assert.ok(follow.includes('-f') && follow.includes('-n'));
   assert.ok(!follow.includes('--since'));

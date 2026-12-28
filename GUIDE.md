@@ -4,14 +4,26 @@ LogForge (FORGE brand) is a native Ubuntu/Linux journal and log viewer.
 
 ## Install and start
 
-- AppImage: `chmod +x LogForge-1.0.4-linux-x86_64.AppImage`, then run it.
-- Debian package: `sudo apt install ./LogForge-1.0.4-linux-amd64.deb`, then launch LogForge from the applications menu.
+- AppImage: `chmod +x LogForge-1.0.13-linux-x86_64.AppImage`, then run it.
+- Debian package: `sudo apt install ./LogForge-1.0.13-linux-amd64.deb`, then launch LogForge from the applications menu.
 - Verify checksums with `sha256sum -c SHA256SUMS` before installing.
 - Packages are unsigned in this release; your system may warn about that. Verify the checksum instead.
 
 ## Journal
 
-Query the systemd journal with scope (all accessible, system, or user), priority limit (emerg to debug), unit name, time range (current boot, last hour, today, all time, or a custom range), maximum lines, and literal case-insensitive text search with highlighting. Queries are always bounded: at most 5,000 lines, with a timeout and an output cap. **Cancel** stops a running query immediately. Select an entry for detail, or use its **Copy** button. Rendering shows 300 entries at a time; use **Show more entries** for the rest. The wrap toggle switches between wrapped and single-line rendering.
+Query the systemd journal with scope (all accessible, system, or user), priority limit (emerg to debug), unit name, time range (current boot, last hour, today, all time, or a custom range), maximum lines, and case-insensitive text search with highlighting, in literal or safe-regex mode. Queries are always bounded: at most 5,000 lines, with a timeout and an output cap. **Cancel** stops a running query immediately. Select an entry for detail, or use its **Copy** button. Rendering shows 300 entries at a time; use **Show more entries** for the rest. The wrap toggle switches between wrapped and single-line rendering.
+
+## Saved presets
+
+Four built-in presets are always available: errors this boot, warnings and above in the last hour, authentication failures today (a safe-regex preset), and kernel errors this boot. Save the current query as your own preset with a name (saving the same name again updates it), apply a preset to fill the controls and run it, or delete your own presets. Built-in presets cannot be deleted. Up to 50 saved presets are stored on this device only.
+
+## Safe regex search
+
+Switch Search mode to Regex in the journal or follow view to match with a regular expression, for example `failed|denied` or `error.*timeout`. Patterns are safety-checked before use: backreferences, lookahead/lookbehind, nested quantifiers such as `(a+)+`, quantified alternations (including nested forms such as `((a|aa))+b`), adjacent variable-length quantifiers — including bounded forms such as `a{0,20}a{0,20}b` — quantifiers separated only by text they can also match, and more than one variable-length wildcard (such as `a.*a.*b` or `.{0,20}` segments; one wildcard, as in `error.*timeout`, is fine) are refused with an explanation, because they can hang on long log lines. The pattern is never sent to journalctl; LogForge fetches the bounded result set (at most the Max lines value, newest first) and filters it locally under a time budget. If the budget stops the scan, or the fetched set hit the Max lines cap, the status line says so and that results may be partial. Matches are highlighted in the entries.
+
+## Bookmarks
+
+Use the star button on any entry (journal, follow, or log file) to bookmark it, and the Bookmarks panel under the journal entries to reopen or remove bookmarks. Up to 200 bookmarks persist on this device.
 
 ## Permissions
 
@@ -19,7 +31,11 @@ LogForge shows only what your account may read and never asks for administrator 
 
 ## Follow (live tail)
 
-Streams new journal entries as they arrive, with the same scope, priority, unit, and search filters. The buffer is capped at 5,000 entries; the oldest are dropped and the dropped count is shown. **Pause** stops screen updates while entries keep collecting into the bounded buffer. **Stop** ends the follow process; leaving the view or closing the app also stops it. No follow process is left running.
+Streams new journal entries as they arrive, with the same scope, priority, unit, and search filters. The buffer is capped at 5,000 entries; the oldest are dropped and the dropped count is shown. **Pause** stops screen updates while entries keep collecting into the bounded buffer; alert rules still evaluate and can notify while paused. **Stop** ends the follow process; leaving the view or closing the app also stops it. No follow process is left running.
+
+## Alert rules
+
+In the follow view, add alert rules that match new entries by pattern (literal or safe regex), optional priority limit, and optional unit substring. When a rule matches, the alert appears in the Recent alerts list and, unless you turn desktop notifications off, as a desktop notification. Notifications are rate-limited so a log storm cannot flood you: each rule has a cooldown (none to 1 hour), and at most 5 alerts fire per minute overall. Matches suppressed by the cooldown or the cap are counted in the alert panel. Rules apply to entries that pass the follow filters, edits take effect on a running follow immediately, and up to 50 rules are stored on this device.
 
 ## Kernel messages
 
@@ -35,15 +51,15 @@ Only allowlisted plain-text files in `/var/log` that your account can read are l
 
 ## Statistics
 
-Statistics describe the last journal query result: totals, errors, warnings, search matches, counts by priority, top units, and entries by hour of day. Large result sets are counted by a measured Rust helper when present, with an identical JavaScript fallback (see `docs/RUST_ASSESSMENT.md`).
+Statistics describe the last journal query result: totals, errors, warnings, search matches, counts by priority, top units, entries by hour of day, and an error-spike timeline: errors (err and above) per time bucket, with buckets at or above the spike threshold highlighted and listed with their start time and error count. Large result sets are counted by a measured Rust helper when present, with a JavaScript fallback (see `docs/RUST_ASSESSMENT.md`).
 
 ## Export
 
-Export the current filtered entries as plain text or JSON through the system save dialog. Exports are capped at 20,000 entries and contain sanitized plain text only.
+Export the current filtered entries as plain text, JSON, or CSV through the system save dialog, or as a Markdown incident summary with totals, priority and unit breakdowns, the most repeated messages (numbers normalized), error spikes, and the first and last error. CSV cells are quoted to the CSV standard and guarded so log text starting with =, +, -, or @ cannot act as a spreadsheet formula. Exports are capped at 20,000 entries and contain sanitized plain text only.
 
 ## Safety of log content
 
-Log content is untrusted. Terminal escape sequences and control characters are stripped, messages are length-capped, and entries are rendered as text only, never as HTML or code. Search text is matched literally, not as a pattern language. The renderer is sandboxed with context isolation, a narrow validated IPC surface, no shell anywhere, and a content security policy that forbids network connections.
+Log content is untrusted. Terminal escape sequences and control characters are stripped, messages are length-capped, and entries are rendered as text only, never as HTML or code. Literal search matches text exactly; regex search uses only safety-checked patterns filtered locally (see Safe regex search). The renderer is sandboxed with context isolation, a narrow validated IPC surface, no shell anywhere, and a content security policy that forbids network connections.
 
 ## Settings and accessibility
 
@@ -51,7 +67,7 @@ Log font size, default line limit, default scope, line wrap, reduced motion, and
 
 ## Data safety
 
-LogForge is fully offline. It reads the journal and allowlisted log files locally, stores only your settings, and sends no data over the network. On close, queries and follow processes are terminated; no zombie or orphaned processes remain.
+LogForge is fully offline. It reads the journal and allowlisted log files locally, stores only your settings, saved presets, alert rules, and bookmarks, and sends no data over the network. On close, queries and follow processes are terminated; no zombie or orphaned processes remain.
 
 ## Pro and sponsorship
 

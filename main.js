@@ -1,7 +1,7 @@
 'use strict';
 // LogForge main process (A.R.J). Least-privilege IPC, execFile with fixed
 // argument arrays only (no shell), tracked children killed on cancel/quit.
-const { app, BrowserWindow, ipcMain, shell, dialog, session } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, session, Notification } = require('electron');
 const { installBackLaw, killChildrenAndWait, waitUntil, killChildTree, watchChildExit } = require('./back-law');
 const fs = require('fs');
 const fsp = require('fs/promises');
@@ -17,19 +17,72 @@ let win = null;
 let settings = core.validateSettings(null);
 let lastRawJournal = '';       // bounded raw JSON of the last query, for statistics
 let lastQuerySearch = '';
+let lastQuerySearchMode = 'literal';
+let lastEntries = [];          // filtered entries of the last query (regex/stats/timeline)
+let userData = core.emptyUserData(); // presets, alert rules, bookmarks
 let queryChild = null;         // cancellable one-shot query
-let follow = null;             // { child, paused, pending[], dropped, timer }
+let follow = null;             // { child, paused, pending[], dropped, timer, id }
+let followSeq = 0;             // session id: stale batches/ended are dropped
+
+
+// Move a corrupt record aside without ever overwriting an existing
+// backup: rename() silently replaces the destination, so a same-
+// millisecond backup name (or a planted file at that name) destroyed
+// the previous corrupt copy. link() fails if the destination exists;
+// retry with a fresh random suffix, then unlink the original.
+async function backupCorruptFile(file) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const dest = `${file}.corrupt-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
+    try {
+      await fsp.link(file, dest);
+      await fsp.unlink(file);
+      return dest;
+    } catch (e) {
+      if (e && e.code === 'EEXIST') continue;
+      return null;
+    }
+  }
+  return null;
+}
+// Put a backup back only if nothing has taken its place meanwhile:
+// rename() would overwrite a record saved after the backup was made.
+async function restoreBackupFile(backupPath, file) {
+  try {
+    await fsp.link(backupPath, file);
+    await fsp.unlink(backupPath).catch(() => {});
+    return true;
+  } catch { return false; }
+}
 
 function settingsPath() { return path.join(app.getPath('userData'), 'settings.json'); }
+async function readBounded(file, maxBytes) {
+  // Bounded read, not stat-then-readFile: a file that grows between the
+  // stat and the read must not be loaded whole into memory.
+  const handle = await fsp.open(file, 'r');
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > maxBytes) throw new Error('oversized or not a file');
+    const buf = Buffer.alloc(maxBytes + 1);
+    let filled = 0;
+    while (filled < buf.length) {
+      const { bytesRead } = await handle.read(buf, filled, buf.length - filled, filled);
+      if (!bytesRead) break;
+      filled += bytesRead;
+    }
+    if (filled > maxBytes) throw new Error('oversized or not a file');
+    return buf.subarray(0, filled).toString('utf8');
+  } finally { await handle.close().catch(() => {}); }
+}
 async function loadSettings() {
   let raw = null;
-  try { raw = await fsp.readFile(settingsPath(), 'utf8'); } catch { /* first run */ }
+  try { raw = await readBounded(settingsPath(), 64 * 1024); }
+  catch (e) { if (e && e.code !== 'ENOENT') raw = ''; /* corrupt/oversized: backed up below */ }
   if (raw != null) {
     try { settings = core.validateSettings(JSON.parse(raw)); return settings; }
     catch {
       // Corrupt settings: keep a backup copy instead of silently resetting
       // and overwriting the only record on the next save.
-      await fsp.rename(settingsPath(), `${settingsPath()}.corrupt-${Date.now()}`).catch(() => {});
+      await backupCorruptFile(settingsPath());
     }
   }
   settings = core.validateSettings(null);
@@ -57,6 +110,67 @@ async function saveSettingsNow(next) {
   // permissions) must not make settings-get report unsaved values as saved.
   settings = validated;
   return settings;
+}
+
+function userDataPath() { return path.join(app.getPath('userData'), 'user-data.json'); }
+async function loadUserData() {
+  let raw = null;
+  try { raw = await readBounded(userDataPath(), 8 * 1024 * 1024); }
+  catch (e) { if (e && e.code !== 'ENOENT') raw = ''; }
+  if (raw != null) {
+    let parsed = null;
+    try { parsed = JSON.parse(raw); } catch { /* backed up below */ }
+    if (parsed && typeof parsed === 'object') {
+      const v = core.validateUserData(parsed);
+      if (v.ok) { userData = v.data; return userData; }
+      // One invalid stored item must not wipe everything: back up the
+      // original file, keep every item that still validates, and persist
+      // the salvaged record immediately. Salvage that lives only in
+      // memory is lost if the app closes before the next save, because
+      // the original file has already been renamed away.
+      const backupPath = await backupCorruptFile(userDataPath());
+      const salvaged = core.salvageUserData(parsed).data;
+      if (!backupPath) {
+        // The original could not be moved aside; writing the salvaged
+        // record now would destroy the only copy of the dropped items.
+        // Keep salvage in memory and leave the file for the next launch.
+        userData = salvaged;
+        return userData;
+      }
+      try {
+        const saved = await saveUserDataNow(salvaged);
+        if (!saved.ok) throw new Error(saved.error || 'salvage save rejected');
+      } catch {
+        // Persisting failed: put the original back (without overwriting
+        // anything saved meanwhile) so the next launch retries salvage
+        // instead of starting from an empty record.
+        await restoreBackupFile(backupPath, userDataPath());
+        userData = salvaged;
+      }
+      return userData;
+    }
+    await backupCorruptFile(userDataPath());
+  }
+  userData = core.emptyUserData();
+  return userData;
+}
+let userDataSaveChain = Promise.resolve();
+function saveUserData(next) {
+  const job = userDataSaveChain.then(() => saveUserDataNow(next));
+  userDataSaveChain = job.catch(() => {});
+  return job;
+}
+async function saveUserDataNow(next) {
+  const v = core.validateUserData(next);
+  if (!v.ok) return v;
+  await fsp.mkdir(path.dirname(userDataPath()), { recursive: true });
+  const tmp = `${userDataPath()}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    await fsp.writeFile(tmp, JSON.stringify(v.data, null, 2), { mode: 0o600, flag: 'wx' });
+    await fsp.rename(tmp, userDataPath());
+  } catch (e) { await fsp.rm(tmp, { force: true }).catch(() => {}); throw e; }
+  userData = v.data; // assign only after durable rename, like settings
+  return { ok: true, data: userData };
 }
 function scannerPath() {
   const packaged = process.resourcesPath && path.join(process.resourcesPath, 'logforge-scan');
@@ -87,7 +201,7 @@ function run(cmd, args, { timeoutMs = 20000, maxBytes = 32 * 1024 * 1024, input 
       if (out.length + text.length <= maxBytes) out += text;
       else { out += text.slice(0, Math.max(0, maxBytes - out.length)); truncated = true; }
     });
-    child.stderr.on('data', d => { if (err.length < 100000) err += errDec.write(d); });
+    child.stderr.on('data', d => { if (err.length < 100000) err = (err + errDec.write(d)).slice(0, 100000); });
     child.on('error', e => finish(-1, String(e && e.message || e), true));
     child.on('close', code => { out += outDec.end(); err += errDec.end(); finish(code == null ? -1 : code); });
     if (input != null) { child.stdin.on('error', () => {}); child.stdin.end(input); }
@@ -132,10 +246,22 @@ async function journalQueryClaimed(input) {
   if (!v.ok) return { ok: false, error: v.error };
   const q = v.query;
   const r = await run('journalctl', core.buildJournalArgs(q), { cancellable: true });
-  const { entries, bad } = core.parseJournalJson(r.out, q.lines);
+  const parsed = core.parseJournalJson(r.out, q.lines);
+  // Regex mode: journalctl returned the bounded unfiltered set; filter here
+  // with the safe compiler (pattern never reaches journalctl).
+  const regexScan = q.searchMode === 'regex'
+    ? core.filterBySearchTimed(parsed.entries, q.search, 'regex') : null;
+  const entries = regexScan ? regexScan.entries : parsed.entries;
+  const bad = parsed.bad;
   lastRawJournal = r.out.slice(0, 32 * 1024 * 1024);
   lastQuerySearch = q.search;
+  lastQuerySearchMode = q.searchMode;
+  lastEntries = entries;
   return { ok: true, entries, bad, code: r.code, cancelled: queryCancelled, truncated: r.truncated,
+    regexTimedOut: !!(regexScan && regexScan.timedOut),
+    regexScanned: regexScan ? regexScan.scanned : null,
+    regexTotal: regexScan ? parsed.entries.length : null,
+    fetched: parsed.entries.length, linesCap: q.lines,
     stderr: core.sanitizeText(r.err, 500), hint: permissionHint(r.err, q.scope),
     query: q, at: Date.now() };
 }
@@ -162,40 +288,76 @@ function startFollow(input) {
   try { child = spawn('journalctl', core.buildJournalArgs(q, true), { stdio: ['ignore', 'pipe', 'pipe'], detached: true }); }
   catch (e) { return { ok: false, error: String(e && e.message || e) }; }
   children.add(child);
-  const state = { child, paused: false, pending: [], dropped: 0, buffer: '', timer: null };
+  const state = { child, paused: false, pending: [], dropped: 0, droppedSent: 0,
+    buffer: '', skipPartial: false, timer: null,
+    id: ++followSeq,
+    alertState: { lastByRule: new Map(), recent: [] }, alertSuppressed: 0 };
   follow = state;
   const followDec = new StringDecoder('utf8');
   child.stdout.on('data', d => {
     state.buffer += followDec.write(d);
-    if (state.buffer.length > 4 * 1024 * 1024) {
-      // Count what the safety trim discards instead of dropping silently.
-      const cut = state.buffer.length - 1024 * 1024;
-      state.dropped += (state.buffer.slice(0, cut).match(/\n/g) || []).length;
-      state.buffer = state.buffer.slice(-1024 * 1024);
-    }
-    const lines = state.buffer.split('\n');
-    state.buffer = lines.pop();
-    const fresh = [];
-    for (const line of lines) {
+    // Complete lines are always parsed; only an over-cap unterminated
+    // remainder is discarded (counted, continuation skipped).
+    const drained = core.drainFollowBuffer(state.buffer, state.skipPartial);
+    state.buffer = drained.rest;
+    state.skipPartial = drained.skipPartial;
+    state.dropped += drained.dropped;
+    let fresh = [];
+    for (const line of drained.lines) {
       if (!line.trim()) continue;
-      try { const e = core.parseEntry(JSON.parse(line)); if (e) fresh.push(e); } catch {}
+      try {
+        const e = core.parseEntry(JSON.parse(line));
+        if (e) fresh.push(e); else state.dropped++;
+      } catch { state.dropped++; } // unreadable line: counted, never silent
     }
-    if (fresh.length) state.dropped += core.pushBounded(state.pending, fresh, core.FOLLOW_CAP);
+    if (q.searchMode === 'regex' && q.search) {
+      const scan = core.filterBySearchTimed(fresh, q.search, 'regex', 500);
+      if (scan.timedOut) state.dropped += fresh.length - scan.scanned;
+      fresh = scan.entries;
+    }
+    if (fresh.length) {
+      // Alert rules read the live store, so edits apply without restarting
+      // follow. Evaluation is rate-limited in core (cooldown + global cap).
+      const { alerts, suppressed, unevaluated } = core.evaluateAlertRules(
+        fresh, userData.alertRules, state.alertState);
+      state.alertSuppressed += suppressed;
+      state.alertUnevaluated = (state.alertUnevaluated || 0) + (unevaluated || 0);
+      if ((alerts.length || suppressed || unevaluated) && win && !win.isDestroyed()) {
+        win.webContents.send('lf:follow-alerts',
+          { id: state.id, alerts, suppressed: state.alertSuppressed,
+            unevaluated: state.alertUnevaluated });
+        if (userData.notifyAlerts && Notification.isSupported()) {
+          for (const a of alerts) {
+            new Notification({ title: `LogForge alert: ${a.ruleName}`,
+              body: `${a.priorityName}${a.unit ? ' ' + a.unit : ''}: ${a.message}`.slice(0, 240) }).show();
+          }
+        }
+      }
+      state.dropped += core.pushBounded(state.pending, fresh, core.FOLLOW_CAP);
+    }
   });
   child.stderr.on('data', () => {});
-  child.on('error', () => { if (follow === state) stopFollow(); });
+  child.on('error', () => {
+    children.delete(child);
+    if (follow === state) { clearInterval(state.timer); follow = null;
+      if (win && !win.isDestroyed()) win.webContents.send('lf:follow-ended', { id: state.id }); }
+  });
   child.on('close', () => {
     children.delete(child);
     if (follow === state) { clearInterval(state.timer); follow = null;
-      if (win && !win.isDestroyed()) win.webContents.send('lf:follow-ended', {}); }
+      if (win && !win.isDestroyed()) win.webContents.send('lf:follow-ended', { id: state.id }); }
   });
-  // Batch forwarding: at most 4 messages/second, each capped.
+  // Batch forwarding: at most 4 messages/second, each capped. A dropped
+  // count change is forwarded even with no entries, so discarded lines
+  // are never hidden until some later batch happens to arrive.
   state.timer = setInterval(() => {
-    if (state.paused || !state.pending.length || !win || win.isDestroyed()) return;
+    if (state.paused || !win || win.isDestroyed()) return;
+    if (!state.pending.length && state.dropped === state.droppedSent) return;
     const batch = state.pending.splice(0, 500);
-    win.webContents.send('lf:follow-batch', { entries: batch, dropped: state.dropped, buffered: state.pending.length });
+    state.droppedSent = state.dropped;
+    win.webContents.send('lf:follow-batch', { id: state.id, entries: batch, dropped: state.dropped, buffered: state.pending.length });
   }, 250);
-  return { ok: true, query: q };
+  return { ok: true, query: q, id: state.id };
 }
 
 async function listLogFiles() {
@@ -207,10 +369,14 @@ async function listLogFiles() {
       let real = null;
       try { real = await fsp.realpath(p); } catch { /* broken link: listed as refused */ }
       const realOk = !!real && path.dirname(real) === '/var/log' && core.LOG_FILE_ALLOWLIST.includes(path.basename(real));
-      let readable = false;
+      let readable = false, targetRegular = false, targetSize = lst.size;
       try { await fsp.access(p, fs.constants.R_OK); readable = true; } catch {}
-      files.push({ name, size: lst.size, mtime: lst.mtimeMs, symlink: lst.isSymbolicLink(),
-        regular: lst.isFile(), readable, allowed: realOk && lst.isFile() || (realOk && lst.isSymbolicLink()) });
+      if (real) {
+        try { const st = await fsp.stat(real); targetRegular = st.isFile(); targetSize = st.size; }
+        catch { /* broken link */ }
+      }
+      files.push({ name, size: targetSize, mtime: lst.mtimeMs, symlink: lst.isSymbolicLink(),
+        regular: targetRegular, readable, allowed: realOk && targetRegular });
     } catch { /* not present on this system */ }
   }
   return { ok: true, files };
@@ -227,7 +393,14 @@ async function readLogFile(input) {
   }
   let handle;
   try {
-    handle = await fsp.open(real, 'r');
+    // Stat before opening and open non-blocking without following links:
+    // opening a FIFO for reading blocks until a writer appears, so an
+    // allowlisted name replaced by a FIFO must be refused, not hang.
+    const pre = await fsp.stat(real);
+    if (!pre.isFile()) return { ok: false, error: 'Not a regular file.' };
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0) |
+      (fs.constants.O_NOFOLLOW || 0);
+    handle = await fsp.open(real, flags);
     const stat = await handle.stat();
     if (!stat.isFile()) return { ok: false, error: 'Not a regular file.' };
     const cap = 2 * 1024 * 1024; // tail-read at most 2 MiB
@@ -272,17 +445,33 @@ async function statistics() {
   // not pair the new result set with the previous search text.
   const search = lastQuerySearch;
   const raw = lastRawJournal;
+  const entriesSnapshot = lastEntries;
+  const timeline = core.computeErrorTimeline(entriesSnapshot);
+  if (lastQuerySearchMode === 'regex') {
+    // Filtered set only: every entry matched the pattern by construction.
+    const stats = core.computeStats(entriesSnapshot, '');
+    stats.matches = stats.total;
+    return { ok: true, engine: 'fallback', stats, search, searchMode: 'regex', timeline };
+  }
+  const parsedRaw = core.parseJournalJson(raw, core.MAX_LINES);
   const bin = scannerPath();
-  if (bin && raw) {
+  if (bin && raw && parsedRaw.bad === 0) {
     const offsetMin = -new Date().getTimezoneOffset();
     const r = await run(bin, [search, String(offsetMin)],
       { timeoutMs: 15000, maxBytes: 1000000, input: raw });
     if (r.code === 0) {
-      try { return { ok: true, engine: 'rust', stats: JSON.parse(r.out), search }; } catch {}
+      try {
+        const stats = JSON.parse(r.out);
+        // The helper only receives today's UTC offset, so its byHour is
+        // wrong for entries from the other side of a DST change; the JS
+        // local-time buckets are authoritative and cheap to recompute.
+        stats.byHour = core.computeStats(parsedRaw.entries, '').byHour;
+        return { ok: true, engine: 'rust', stats, search, timeline };
+      } catch {}
     }
   }
-  const { entries } = core.parseJournalJson(raw, core.MAX_LINES);
-  return { ok: true, engine: 'fallback', stats: core.computeStats(entries, search), search };
+  return { ok: true, engine: 'fallback',
+    stats: core.computeStats(parsedRaw.entries, search), search, timeline };
 }
 
 /* Back law (2026-12-17): closing the window asks Stay / Exit first,
@@ -314,7 +503,7 @@ function createWindow() {
   backLaw.guard(win);
   win.loadFile(path.join(__dirname, 'index.html'));
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (['https://github.com/ARJ-CODEX', 'https://arj-apps.pages.dev', 'https://arj-donate.pages.dev'].includes(url)) shell.openExternal(url);
+    if (['https://github.com/ARJ-CODEX', 'https://github.com/ARJ-CODEX/', 'https://arj-apps.pages.dev', 'https://arj-apps.pages.dev/', 'https://arj-donate.pages.dev', 'https://arj-donate.pages.dev/'].includes(url)) shell.openExternal(url).catch(() => {});
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', e => e.preventDefault());
@@ -331,6 +520,7 @@ else {
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) =>
       cb(permission === 'clipboard-sanitized-write'));
     await loadSettings();
+    await loadUserData();
     // Only the app's own window may use this IPC surface.
     const handle = (channel, fn) => ipcMain.handle(channel, (event, ...args) => {
       if (!win || event.sender !== win.webContents) throw new Error('Refused IPC from unknown sender.');
@@ -345,7 +535,7 @@ else {
     handle('lf:follow-pause', (_e, input) => {
       if (!follow) return { ok: false, error: 'Follow mode is not running.' };
       follow.paused = !!(input && input.paused);
-      return { ok: true, paused: follow.paused, buffered: follow.pending.length, dropped: follow.dropped };
+      return { ok: true, id: follow.id, paused: follow.paused, buffered: follow.pending.length, dropped: follow.dropped };
     });
     handle('lf:follow-stop', () => stopFollow());
     handle('lf:boots', async () => {
@@ -379,25 +569,52 @@ else {
       try { return { ok: true, settings: await saveSettings(input) }; }
       catch (e) { return { ok: false, error: 'Could not save settings: ' + String(e.message || e) }; }
     });
+    handle('lf:data-get', () => userData);
+    handle('lf:data-set', async (_e, input) => {
+      try { return await saveUserData(input); }
+      catch (e) { return { ok: false, error: 'Could not save: ' + String(e.message || e) }; }
+    });
+    let exportBusy = false;
     handle('lf:export', async (_e, input) => {
+      if (exportBusy) return { ok: false, error: 'An export is already in progress.' };
       const kind = input && input.kind;
-      if (!['txt', 'json'].includes(kind)) return { ok: false, error: 'Invalid export type.' };
+      if (!['txt', 'json', 'csv', 'summary'].includes(kind)) return { ok: false, error: 'Invalid export type.' };
+      exportBusy = true;
+      try { return await exportClaimed(kind, input); }
+      finally { exportBusy = false; }
+    });
+    async function exportClaimed(kind, input) {
       const entries = core.validateExportEntries(input.entries);
-      const exportTruncated = Array.isArray(input.entries) && input.entries.length > entries.length;
+      const exportTruncated = Array.isArray(input.entries) && input.entries.length > 20000;
+      // Snapshot the summary label with the entries: a query finishing
+      // while the save dialog is open must not relabel this export.
+      const summaryLabel = lastQuerySearch
+        ? `last query, search “${lastQuerySearch}”` : 'last query';
       const { canceled, filePath } = await dialog.showSaveDialog(win, {
         title: 'Export LogForge entries',
-        defaultPath: `logforge-export.${kind}`,
-        filters: [{ name: kind.toUpperCase(), extensions: [kind] }],
+        defaultPath: kind === 'summary' ? 'logforge-incident-summary.md' : `logforge-export.${kind}`,
+        filters: [{ name: kind === 'summary' ? 'Markdown' : kind.toUpperCase(),
+          extensions: [kind === 'summary' ? 'md' : kind] }],
       });
       if (canceled || !filePath) return { ok: false, canceled: true };
       const body = kind === 'txt' ? core.exportText(entries)
+        : kind === 'csv' ? core.exportCsv(entries)
+        : kind === 'summary' ? core.buildIncidentSummary(entries, { label: summaryLabel })
         : JSON.stringify({ app: 'LogForge', owner: 'A.R.J', exportedAt: new Date().toISOString(),
             entries: entries.map(e => ({ ...e, priorityName: core.PRIORITIES[e.priority] })) }, null, 2);
-      try { await fsp.writeFile(filePath, body, 'utf8'); }
-      catch (e) { return { ok: false, error: 'Could not write the export file: ' + String(e.message || e) }; }
+      // Atomic write: a failed export (full disk, permissions) must not
+      // truncate the file the user chose to overwrite.
+      const tmp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+      try {
+        await fsp.writeFile(tmp, body, { encoding: 'utf8', flag: 'wx' });
+        await fsp.rename(tmp, filePath);
+      } catch (e) {
+        await fsp.rm(tmp, { force: true }).catch(() => {});
+        return { ok: false, error: 'Could not write the export file: ' + String(e.message || e) };
+      }
       return { ok: true, filePath, count: entries.length, truncated: exportTruncated };
-    });
-    handle('lf:open-github', () => shell.openExternal('https://github.com/ARJ-CODEX'));
+    }
+    handle('lf:open-github', async () => { try { await shell.openExternal('https://github.com/ARJ-CODEX'); return { ok: true }; } catch (e) { return { ok: false, error: String(e && e.message || e) }; } });
     createWindow();
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   });

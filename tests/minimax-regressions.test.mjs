@@ -16,13 +16,13 @@ test('static (renderer B1): boot query is labelled and only runs after navigatio
   const app = read('app.js');
   assert.match(app, /if \(await showView\('journal'\)\) \{ \$\('qRange'\)\.value = 'boot'; runQuery\(cells\[1\]\); \}/);
   assert.match(app, /boot \$\{String\(bootOverride\)\.slice\(0, 8\)\}/);
-  assert.match(app, /if \(queryRunning\) return;/, 'renderer queries cannot double-fire');
+  assert.match(app, /if \(queryRunning\) return false;/, 'renderer queries cannot double-fire');
 });
 
 test('static (renderer B2): Kernel re-queries on entry and Journal re-queries after Kernel', () => {
   const app = read('app.js');
-  assert.match(app, /if \(view === 'kernel'\) runQuery\(\);/);
-  assert.match(app, /if \(view === 'journal' && prevView === 'kernel'\) runQuery\(\);/);
+  assert.match(app, /if \(view === 'kernel' && !state\.suppressAutoQuery\) runQuery\(\);/);
+  assert.match(app, /if \(view === 'journal' && prevView === 'kernel' && !state\.suppressAutoQuery\) runQuery\(\);/);
 });
 
 test('static (renderer B3): entering Files resets to the list panel', () => {
@@ -63,7 +63,8 @@ test('docs/version consistency: Cargo, changelog, release notes, Rust assessment
   assert.match(rust, /byte-identical between implementations in every measured run/);
   assert.match(rust, /OSC escape/);
   assert.match(rust, /malformed\s+brace-delimited line/);
-  assert.match(rust, /byte order in the helper versus `localeCompare`/);
+  assert.match(rust, /duplicate keys \(last wins\)/);
+  assert.match(rust, /same code-unit order in both implementations/);
   // libasound2 is provided by libasound2t64 on Ubuntu 24.04 (verified with
   // apt-cache: Provides: libasound2), so the .deb dependency stays as-is.
   assert.ok(pkg.build.deb.depends.includes('libasound2'));
@@ -78,21 +79,22 @@ test('behavioural: documented Rust/JS divergences match the shipped helper', () 
     assert.equal(r.status, 0);
     return { js: core.computeStats(entries, search), bad, rs: JSON.parse(r.stdout) };
   };
-  // OSC terminated by ST: JS strips it and matches; helper does not.
+  // OSC terminated by ST: both strip it and match (fixed in 1.0.6).
   const osc = run(JSON.stringify(
     { MESSAGE: '\x1b]8;;http://x\x1b\\needle\x1b]8;;\x1b\\', PRIORITY: '6' }), 'needle');
   assert.equal(osc.js.matches, 1);
-  assert.equal(osc.rs.matches, 0);
-  // Malformed brace-delimited line: JS counts it unreadable; helper counts it.
+  assert.equal(osc.rs.matches, 1);
+  // Malformed brace-delimited line: both count it unreadable (1.0.9
+  // parser rewrite; the old substring helper counted it as an entry).
   const brace = run('{not json}');
   assert.equal(brace.js.total, 0);
   assert.equal(brace.bad, 1);
-  assert.equal(brace.rs.total, 1);
-  // topUnits tie-break: localeCompare in JS, byte order in the helper.
+  assert.equal(brace.rs.total, 0);
+  // topUnits tie-break: code-unit order in both (aligned in 1.0.6).
   const tie = run([
     JSON.stringify({ MESSAGE: 'x', PRIORITY: '6', _SYSTEMD_UNIT: 'Z.service' }),
     JSON.stringify({ MESSAGE: 'x', PRIORITY: '6', _SYSTEMD_UNIT: 'a.service' }),
   ].join('\n'));
-  assert.deepEqual(tie.js.topUnits.map(u => u.unit), ['a.service', 'Z.service']);
+  assert.deepEqual(tie.js.topUnits.map(u => u.unit), ['Z.service', 'a.service']);
   assert.deepEqual(tie.rs.topUnits.map(u => u.unit), ['Z.service', 'a.service']);
 });
