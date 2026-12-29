@@ -1,0 +1,22 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+test('afterPack normalizes install permissions 755/644/755', async () => {
+  const hook = require('../scripts/after-pack.js').default;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'perm-'));
+  fs.mkdirSync(path.join(root, 'resources'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'resources/app.asar'), 'x');
+  fs.writeFileSync(path.join(root, 'app-bin'), 'x');
+  fs.chmodSync(root, 0o2770); fs.chmodSync(path.join(root, 'resources'), 0o770);
+  fs.chmodSync(path.join(root, 'resources/app.asar'), 0o660);
+  fs.chmodSync(path.join(root, 'app-bin'), 0o770);
+  await hook({ appOutDir: root });
+  const mode = p => fs.statSync(p).mode & 0o7777;
+  assert.equal(mode(root), 0o755);
+  assert.equal(mode(path.join(root, 'resources')), 0o755);
+  assert.equal(mode(path.join(root, 'resources/app.asar')), 0o644);
+  assert.equal(mode(path.join(root, 'app-bin')), 0o755);
+  fs.rmSync(root, { recursive: true, force: true });
+});

@@ -1,5 +1,9 @@
 # Changelog — LogForge
 
+## 1.0.14 — 2026-12-29
+
+- Fixed Linux `.deb` install permissions: installed directories are now 755, files 644 and executables 755, so normal (non-root) users can launch LogForge without "Permission denied".
+
 ## 1.0.13
 
 - Regex safety: ambiguous-alternation overlap detection is sound instead of sample-based. Class/escape branches overlapping only on an unsampled character (`(\w|[b])`, `([ab]|[bc])` repeated) were classified disjoint and could freeze search/highlighting on maximum-length log lines; enumerable character sets are now tested exactly and non-enumerable pairs are assumed to overlap unless provably disjoint, in both search and highlighting. Provably disjoint pairs (`(\d|[a-f])`, `(\d|\s)`) still work.

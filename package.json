@@ -74,7 +74,8 @@
         }
       ]
     },
-    "productName": "LogForge"
+    "productName": "LogForge",
+    "afterPack": "scripts/after-pack.js"
   },
   "description": "LogForge (A.R.J): Ubuntu journal and log viewer with saved presets, alert rules, safe regex search, follow mode, failed units, boot list, log files, statistics, and CSV/incident-summary export.",
   "devDependencies": {
@@ -87,11 +88,11 @@
   "private": true,
   "scripts": {
     "bench": "node tests/bench.mjs",
-    "dist:linux": "electron-builder --linux AppImage deb --x64",
+    "dist:linux": "umask 022 && electron-builder --linux AppImage deb --x64",
     "simulate": "node tests/simulate.mjs",
     "start": "electron .",
     "test": "node --test tests/*.test.mjs",
     "build:scanner": "cargo build --release --manifest-path rust/Cargo.toml && cp rust/target/release/logforge-scan bin/logforge-scan"
   },
-  "version": "1.0.13"
+  "version": "1.0.14"
 }

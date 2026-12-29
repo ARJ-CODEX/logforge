@@ -51,6 +51,10 @@ https://arj-donate.pages.dev. No feature is locked behind a donation.
 
 Proprietary A.R.J License. See `LICENSE`. Owner: A.R.J. Official home: https://github.com/ARJ-CODEX
 
+## Version 1.0.14 — Linux install permissions fix
+
+The `.deb` now installs with directories 755, files 644 and executables 755, so normal users can launch LogForge without "Permission denied" or manual `chmod`.
+
 ## Version 1.0.13 — sound regex overlap detection
 
 Ambiguous-alternation detection no longer samples characters:
@@ -160,7 +164,7 @@ After you confirm Exit, LogForge stops its own helper processes and waits
 for cleanup, so no zombie or orphaned processes are left behind. Saved
 data and settings are preserved.
 
-Download LogForge 1.0.13 (AppImage or .deb, Linux x86_64, unsigned) from
+Download LogForge 1.0.14 (AppImage or .deb, Linux x86_64, unsigned) from
 the official releases page:
 https://github.com/ARJ-CODEX/logforge/releases — verify your download
 against the published `SHA256SUMS` before installing.
